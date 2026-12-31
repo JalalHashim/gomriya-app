@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform;
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
@@ -424,7 +425,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
                 color: _cream,
                 alignment: Alignment.center,
                 child: const Column(mainAxisSize: MainAxisSize.min, children: [
-                  CircularProgressIndicator(color: _plum),
+                  _FlyingDove(),
                   SizedBox(height: 16),
                   Text('لحظات وبنجيب ليك القطعة بسعرها ومقاساتها',
                       style: TextStyle(color: _muted, fontSize: 15)),
@@ -488,4 +489,36 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
       ]),
     );
   }
+}
+
+class _FlyingDove extends StatefulWidget {
+  const _FlyingDove();
+  @override
+  State<_FlyingDove> createState() => _FlyingDoveState();
+}
+
+class _FlyingDoveState extends State<_FlyingDove>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+      vsync: this, duration: const Duration(milliseconds: 1500))
+    ..repeat(reverse: true);
+  @override
+  void dispose() { _c.dispose(); super.dispose(); }
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _c,
+    builder: (_, child) {
+      final t = Curves.easeInOut.transform(_c.value);
+      final flap = math.sin(_c.value * math.pi * 4);
+      return Transform.translate(
+        offset: Offset((t - 0.5) * 52, -10 * t),
+        child: Transform.rotate(
+          angle: -0.06 + 0.10 * t + 0.03 * flap,
+          child: Transform.scale(
+              scaleX: 1 + 0.05 * flap, scaleY: 1 - 0.04 * flap, child: child),
+        ),
+      );
+    },
+    child: Image.asset('assets/images/logo-transparent.png', height: 110),
+  );
 }
