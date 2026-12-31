@@ -922,6 +922,8 @@ class Store extends ChangeNotifier {
       'date': DateTime.now().toIso8601String(),
       'deliveryAddress': composedAddress,
       'phone': phone,
+      'lat': lat,
+      'lng': lng,
     };
     orders.insert(0, order);
     final usedCoupon = coupon;
@@ -963,7 +965,7 @@ class Store extends ChangeNotifier {
           'customer_name': name,
           'customer_phone': phone,
           'customer_email': email,
-          'delivery_address': '$composedAddress${lat != null ? ' (https://maps.google.com/?q=$lat,$lng)' : ''}',
+          'delivery_address': '$composedAddress${lat != null ? ' | الإحداثيات: $lat,$lng (https://maps.google.com/?q=$lat,$lng)' : ''}',
           'items': order['itemsData'],
           'total_sdg': order['totalSdg'],
           'coupon_code': usedCoupon,
