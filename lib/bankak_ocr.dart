@@ -42,7 +42,16 @@ Map<String, dynamic> parseBankakText(String rawText) {
   // Normalize Arabic-Indic digits and separators.
   var text = rawText.replaceAllMapped(RegExp(r'[٠-٩]'),
       (m) => '${m.group(0)!.codeUnitAt(0) - 0x660}');
-  text = text.replaceAll('٫', '.').replaceAll('٬', ',');
+  text = text.replaceAll('٫', '.').replaceAll('٬', ',').replaceAll('،', ',');
+  // OCR often splits money with spaces around separators ("3 , 100 , 000 . 00")
+  // or reads thousands commas as periods ("3.100.000.00"). Collapse the
+  // spaces so the whole amount is one token, never just its leading group.
+  for (var i = 0; i < 4; i++) {
+    text = text.replaceAllMapped(
+        RegExp(r'(\d)\s+([.,])\s*(\d)'), (m) => '${m[1]}${m[2]}${m[3]}');
+    text = text.replaceAllMapped(
+        RegExp(r'(\d)([.,])\s+(\d)'), (m) => '${m[1]}${m[2]}${m[3]}');
+  }
 
   String after(List<String> labels) {
     for (final label in labels) {
@@ -62,21 +71,49 @@ Map<String, dynamic> parseBankakText(String rawText) {
     return '';
   }
 
-  // Amount: prefer the المبلغ/Amount row, else the largest money-formatted
-  // number (x,xxx.xx). Account/trx numbers have no decimal part.
+  // Amount: prefer a money token near the المبلغ/Amount label (either side,
+  // possibly on the next line), else the largest money-formatted number.
+  // Thousands separators may be commas, periods, or spaces (OCR variants);
+  // the final separator with 2 digits is the decimal part. Account/trx
+  // numbers are grouped in 4s / have no decimal part, so they don't match.
+  double? parseMoney(String token) {
+    final parts = token.replaceAll(' ', '').split(RegExp(r'[.,]'));
+    if (parts.length == 1) return double.tryParse(parts[0]);
+    if (parts.last.length == 2) {
+      // Last separator is decimal; earlier ones are thousands.
+      return double.tryParse(
+          '${parts.sublist(0, parts.length - 1).join()}.${parts.last}');
+    }
+    // All separators are thousands (e.g. 3.100.000 or 3,100,000).
+    return double.tryParse(parts.join());
+  }
+
+  final moneyRe = RegExp(
+      r'(?<![\d.,])\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{2})?(?!\d)'
+      r'|(?<![\d.,])\d{1,3}(?: \d{3})+[.,]\d{2}(?!\d)'
+      r'|(?<![\d.,])\d+[.,]\d{2}(?!\d)');
+  List<double> moneyIn(String s) => moneyRe
+      .allMatches(s)
+      .map((m) => parseMoney(m.group(0)!))
+      .whereType<double>()
+      .toList();
+
   double? amount;
-  final amountRow = after(['المبلغ', 'Amount']);
-  final moneyRe = RegExp(r'(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+\.\d{2})');
-  final rowMatch = moneyRe.firstMatch(amountRow);
-  if (rowMatch != null) {
-    amount = double.tryParse(rowMatch.group(1)!.replaceAll(',', ''));
+  for (final label in ['المبلغ', 'Amount']) {
+    final idx = text.toLowerCase().indexOf(label.toLowerCase());
+    if (idx < 0) continue;
+    final start = idx - 40 < 0 ? 0 : idx - 40;
+    final end = idx + label.length + 60 > text.length
+        ? text.length
+        : idx + label.length + 60;
+    final near = moneyIn(text.substring(start, end));
+    if (near.isNotEmpty) {
+      amount = near.reduce((a, b) => a > b ? a : b);
+      break;
+    }
   }
   if (amount == null) {
-    final all = moneyRe
-        .allMatches(text)
-        .map((m) => double.tryParse(m.group(1)!.replaceAll(',', '')))
-        .whereType<double>()
-        .toList();
+    final all = moneyIn(text);
     if (all.isNotEmpty) amount = all.reduce((a, b) => a > b ? a : b);
   }
 

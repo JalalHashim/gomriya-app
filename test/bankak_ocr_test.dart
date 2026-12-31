@@ -48,4 +48,29 @@ N/A التعليق
     expect(r['bankak_to_account'], '5555666677778888');
     expect(r['bankak_to_name'], contains('Farida'));
   });
+
+  test('amount 3,100,000.00 is not truncated to 3 (OCR separator variants)',
+      () {
+    // Synthetic values in the exact reported format/layout.
+    for (final amountText in [
+      '3,100,000.00', // commas as printed
+      '3.100.000.00', // commas misread as periods
+      '3 , 100 , 000 . 00', // spaces around separators
+      '3 100 000.00', // spaces as thousands separators
+      '٣٬١٠٠٬٠٠٠٫٠٠', // Arabic-Indic digits/separators
+    ]) {
+      final en = parseBankakText('Transfers\n'
+          'Transaction ID: 123456789012\n'
+          'To Account: 5555 6666 7777 8888\n'
+          'Amount $amountText');
+      expect(en['bankak_amount'], 3100000.00, reason: amountText);
+      final ar = parseBankakText('تحويلات\n'
+          '123456789012 رقم العملية\n'
+          '$amountText المبلغ');
+      expect(ar['bankak_amount'], 3100000.00, reason: amountText);
+    }
+    // Label and value on separate OCR lines.
+    final split = parseBankakText('Amount\n3,100,000.00');
+    expect(split['bankak_amount'], 3100000.00);
+  });
 }

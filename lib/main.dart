@@ -3369,6 +3369,98 @@ class _PaymentPageState extends State<PaymentPage> {
   bool busy = false;
   Map<String, dynamic>? ocr;
   bool readingNotice = false;
+  int _noticeToken = 0;
+
+  void _deleteNotice() {
+    _noticeToken++;
+    final old = notice;
+    setState(() { notice = null; ocr = null; readingNotice = false; });
+    if (old != null) {
+      try { File(old).deleteSync(); } catch (_) {}
+    }
+    snack(context, 'حذفنا الإشعار، ارفعي إشعار التحويل الصحيح');
+  }
+
+  Future<void> _pickNotice() async {
+              // Each stage isolated: picker, validation, copy, OCR.
+              // Nothing here may exit the app; every failure is Arabic.
+              XFile? f;
+              try {
+                f = await ImagePicker().pickImage(
+                  source: ImageSource.gallery,
+                  maxWidth: 1200,
+                  maxHeight: 1200,
+                  imageQuality: 75,
+                  requestFullMetadata: false,
+                );
+              } catch (_) {
+                if (mounted) {
+                  snack(context,
+                      'ما قدرنا نفتح الصور، تأكدي من إذن الصور وجرّبي مرة أخرى');
+                }
+                return;
+              }
+              if (f == null || !mounted) return;
+              String savedPath;
+              try {
+                final bytes = await f.readAsBytes();
+                if (bytes.length < 1024) {
+                  if (mounted) snack(context, 'الصورة دي فاضية، اختاري صورة الإشعار');
+                  return;
+                }
+                if (bytes.length > 8 * 1024 * 1024) {
+                  if (mounted) {
+                    snack(context, 'الصورة كبيرة شديد، اختاري لقطة شاشة للإشعار');
+                  }
+                  return;
+                }
+                final isJpeg = bytes.length > 2 && bytes[0] == 0xFF && bytes[1] == 0xD8;
+                final isPng = bytes.length > 4 && bytes[0] == 0x89 && bytes[1] == 0x50;
+                final isWebp = bytes.length > 12 &&
+                    String.fromCharCodes(bytes.sublist(8, 12)) == 'WEBP';
+                if (!isJpeg && !isPng && !isWebp) {
+                  if (mounted) {
+                    snack(context,
+                        'صيغة الصورة دي ما مدعومة، خدي لقطة شاشة للإشعار وارفعيها');
+                  }
+                  return;
+                }
+                final ext = isPng ? 'png' : isWebp ? 'webp' : 'jpg';
+                final out = File(
+                    '${Directory.systemTemp.path}/gomriya_notice_${DateTime.now().millisecondsSinceEpoch}.$ext');
+                await out.writeAsBytes(bytes, flush: true);
+                savedPath = out.path;
+              } catch (_) {
+                if (mounted) {
+                  snack(context, 'ما قدرنا نجهّز الصورة، جرّبي صورة تانية');
+                }
+                return;
+              }
+              if (!mounted) return;
+              final old = notice;
+              final token = ++_noticeToken;
+              setState(() { notice = savedPath; readingNotice = true; ocr = null; });
+              if (old != null && old != savedPath) {
+                try { File(old).deleteSync(); } catch (_) {}
+              }
+              try {
+                final r = await readBankakNotice(savedPath)
+                    .timeout(const Duration(seconds: 20));
+                if (mounted && token == _noticeToken) {
+                  setState(() => ocr = r);
+                }
+              } catch (_) {
+                if (mounted && token == _noticeToken) {
+                  snack(context,
+                      'ما قدرنا نقرأ الإشعار تلقائياً، لكن الصورة جاهزة وبنراجعها');
+                }
+              } finally {
+                if (mounted && token == _noticeToken) {
+                  setState(() => readingNotice = false);
+                }
+              }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -3438,78 +3530,9 @@ class _PaymentPageState extends State<PaymentPage> {
             ),
             icon: const Icon(Icons.upload_file),
             label: Text(
-              notice == null ? 'رفع إشعار التحويل' : 'تم اختيار الإشعار',
+              notice == null ? 'رفع إشعار التحويل' : 'استبدال الإشعار',
             ),
-            onPressed: () async {
-              // Each stage isolated: picker, validation, copy, OCR.
-              // Nothing here may exit the app; every failure is Arabic.
-              XFile? f;
-              try {
-                f = await ImagePicker().pickImage(
-                  source: ImageSource.gallery,
-                  maxWidth: 1200,
-                  maxHeight: 1200,
-                  imageQuality: 75,
-                  requestFullMetadata: false,
-                );
-              } catch (_) {
-                if (mounted) {
-                  snack(context,
-                      'ما قدرنا نفتح الصور، تأكدي من إذن الصور وجرّبي مرة أخرى');
-                }
-                return;
-              }
-              if (f == null || !mounted) return;
-              String savedPath;
-              try {
-                final bytes = await f.readAsBytes();
-                if (bytes.length < 1024) {
-                  if (mounted) snack(context, 'الصورة دي فاضية، اختاري صورة الإشعار');
-                  return;
-                }
-                if (bytes.length > 8 * 1024 * 1024) {
-                  if (mounted) {
-                    snack(context, 'الصورة كبيرة شديد، اختاري لقطة شاشة للإشعار');
-                  }
-                  return;
-                }
-                final isJpeg = bytes.length > 2 && bytes[0] == 0xFF && bytes[1] == 0xD8;
-                final isPng = bytes.length > 4 && bytes[0] == 0x89 && bytes[1] == 0x50;
-                final isWebp = bytes.length > 12 &&
-                    String.fromCharCodes(bytes.sublist(8, 12)) == 'WEBP';
-                if (!isJpeg && !isPng && !isWebp) {
-                  if (mounted) {
-                    snack(context,
-                        'صيغة الصورة دي ما مدعومة، خدي لقطة شاشة للإشعار وارفعيها');
-                  }
-                  return;
-                }
-                final ext = isPng ? 'png' : isWebp ? 'webp' : 'jpg';
-                final out = File(
-                    '${Directory.systemTemp.path}/gomriya_notice_${DateTime.now().millisecondsSinceEpoch}.$ext');
-                await out.writeAsBytes(bytes, flush: true);
-                savedPath = out.path;
-              } catch (_) {
-                if (mounted) {
-                  snack(context, 'ما قدرنا نجهّز الصورة، جرّبي صورة تانية');
-                }
-                return;
-              }
-              if (!mounted) return;
-              setState(() { notice = savedPath; readingNotice = true; ocr = null; });
-              try {
-                final r = await readBankakNotice(savedPath)
-                    .timeout(const Duration(seconds: 20));
-                if (mounted) setState(() => ocr = r);
-              } catch (_) {
-                if (mounted) {
-                  snack(context,
-                      'ما قدرنا نقرأ الإشعار تلقائياً، لكن الصورة جاهزة وبنراجعها');
-                }
-              } finally {
-                if (mounted) setState(() => readingNotice = false);
-              }
-            },
+            onPressed: busy ? null : _pickNotice,
           ),
           if (notice != null) ...[
             const SizedBox(height: 12),
@@ -3520,6 +3543,26 @@ class _PaymentPageState extends State<PaymentPage> {
                       height: 120, color: soft, alignment: Alignment.center,
                       child: const Text('تم اختيار الإشعار', style: TextStyle(color: plum, fontWeight: FontWeight.w700)))),
             ),
+            const SizedBox(height: 10),
+            Row(children: [
+              Expanded(child: OutlinedButton.icon(
+                onPressed: busy ? null : _pickNotice,
+                icon: const Icon(Icons.swap_horiz),
+                label: const Text('استبدال الإشعار'),
+                style: OutlinedButton.styleFrom(foregroundColor: plum,
+                    side: const BorderSide(color: plum),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
+              )),
+              const SizedBox(width: 10),
+              Expanded(child: OutlinedButton.icon(
+                onPressed: busy ? null : _deleteNotice,
+                icon: const Icon(Icons.delete_outline),
+                label: const Text('حذف الإشعار'),
+                style: OutlinedButton.styleFrom(foregroundColor: const Color(0xFFB3261E),
+                    side: const BorderSide(color: Color(0xFFB3261E)),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
+              )),
+            ]),
           ],
           if (readingNotice) ...[
             const SizedBox(height: 14),
