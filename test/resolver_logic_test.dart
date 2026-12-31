@@ -21,8 +21,7 @@ void main() {
     expect(expectedGoodsIdOf(link), isNull);
   });
   test('dress short code search, no id assumed', () {
-    expect(sheinUrlFor('PQWRT53'),
-        'https://www.shein.com/sa/pdsearch/PQWRT53/');
+    expect(sheinUrlFor('PQWRT53'), isNull); // short code hidden for now
     expect(expectedGoodsIdOf('PQWRT53'), isNull);
   });
   test('onelink final URL id extracted', () {
