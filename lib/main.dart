@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'config.dart';
 import 'policies.dart';
+import 'resolver.dart';
 
 const plum = Color(0xFF5C2440);
 const terracotta = Color(0xFFB06242);
@@ -31,9 +32,20 @@ String fmt(num n) {
 
 class Product {
   final String id, name, desc, image;
-  final int priceSar;
-  const Product(this.id, this.name, this.desc, this.image, this.priceSar);
+  final num priceSar;
+  final List<String> sizes, colors;
+  const Product(this.id, this.name, this.desc, this.image, this.priceSar,
+      {this.sizes = const ['S', 'M', 'L', 'XL', '2XL'],
+      this.colors = const []});
+  bool get networkImage => image.startsWith('http');
 }
+Widget productImage(Product p, {double? height, double? width}) =>
+    p.networkImage
+        ? Image.network(p.image, height: height, width: width, fit: BoxFit.cover,
+            errorBuilder: (_, _, _) => Container(
+                height: height, color: soft,
+                child: const Icon(Icons.image_not_supported_outlined, color: muted)))
+        : Image.asset(p.image, height: height, width: width, fit: BoxFit.cover);
 
 const catalogue = [
   Product('abaya', 'عباية سوداء بتطريز ذهبي',
@@ -169,7 +181,7 @@ class GomriyaApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'قمرية',
+      title: 'Gomriya',
       debugShowCheckedModeBanner: false,
       locale: const Locale('ar'),
       supportedLocales: const [Locale('ar'), Locale('en')],
@@ -199,6 +211,10 @@ class GomriyaApp extends StatelessWidget {
               borderRadius: BorderRadius.circular(16),
               borderSide: const BorderSide(color: plum, width: 1.6)),
         ),
+        pageTransitionsTheme: const PageTransitionsTheme(builders: {
+          TargetPlatform.android: FadeSlidePageTransitionsBuilder(),
+          TargetPlatform.iOS: FadeSlidePageTransitionsBuilder(),
+        }),
         elevatedButtonTheme: ElevatedButtonThemeData(
           style: ElevatedButton.styleFrom(
             backgroundColor: plum,
@@ -224,20 +240,115 @@ TextStyle head(double s, [Color c = ink]) => TextStyle(
 void snack(BuildContext c, String m) =>
     ScaffoldMessenger.of(c).showSnackBar(SnackBar(content: Text(m)));
 
-class SplashPage extends StatelessWidget {
-  const SplashPage({super.key});
+class FadeSlidePageTransitionsBuilder extends PageTransitionsBuilder {
+  const FadeSlidePageTransitionsBuilder();
+  @override
+  Widget buildTransitions<T>(PageRoute<T> route, BuildContext context,
+      Animation<double> animation, Animation<double> secondaryAnimation, Widget child) {
+    final curved = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic);
+    return FadeTransition(
+      opacity: curved,
+      child: SlideTransition(
+        position: Tween(begin: const Offset(0, 0.035), end: Offset.zero).animate(curved),
+        child: child,
+      ),
+    );
+  }
+}
+
+/// Gentle staggered entrance: fade + rise + slight scale.
+class RiseIn extends StatelessWidget {
+  final Widget child;
+  final int index;
+  const RiseIn({super.key, required this.child, this.index = 0});
   @override
   Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: Duration(milliseconds: 520 + index * 90),
+      curve: Curves.easeOutCubic,
+      builder: (_, t, child) => Opacity(
+        opacity: t.clamp(0, 1),
+        child: Transform.translate(
+          offset: Offset(0, 18 * (1 - t)),
+          child: Transform.scale(scale: 0.97 + 0.03 * t, child: child),
+        ),
+      ),
+      child: child,
+    );
+  }
+}
+
+class SplashPage extends StatefulWidget {
+  const SplashPage({super.key});
+  @override
+  State<SplashPage> createState() => _SplashPageState();
+}
+
+class _SplashPageState extends State<SplashPage>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _c;
+  @override
+  void initState() {
+    super.initState();
+    _c = AnimationController(vsync: this, duration: const Duration(seconds: 7))
+      ..forward();
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  Animation<double> _seg(double a, double b) => CurvedAnimation(
+      parent: _c, curve: Interval(a, b, curve: Curves.easeOutCubic));
+
+  Widget _rise(Animation<double> a, Widget child, {double dy = 26}) =>
+      AnimatedBuilder(
+        animation: a,
+        builder: (_, child) => Opacity(
+          opacity: a.value.clamp(0, 1),
+          child: Transform.translate(
+              offset: Offset(0, dy * (1 - a.value)), child: child),
+        ),
+        child: child,
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final kenBurns = Tween(begin: 1.0, end: 1.09)
+        .animate(CurvedAnimation(parent: _c, curve: Curves.easeOut));
     return Scaffold(
       body: Stack(fit: StackFit.expand, children: [
-        Image.asset('assets/images/splash-hero.webp', fit: BoxFit.cover),
+        AnimatedBuilder(
+          animation: kenBurns,
+          builder: (_, child) => Transform.scale(
+            scale: kenBurns.value,
+            alignment: const Alignment(0, -0.25),
+            child: child,
+          ),
+          child: Image.asset('assets/images/splash-hero.webp',
+              fit: BoxFit.cover),
+        ),
+        // Professional multi-stop fade into cream + soft top scrim so the
+        // status bar stays readable on every device.
         const DecoratedBox(
           decoration: BoxDecoration(
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
-              stops: [0.45, 0.78, 1.0],
-              colors: [Colors.transparent, Color(0x66FBF6EF), cream],
+              stops: [0.0, 0.16, 0.34, 0.52, 0.66, 0.79, 0.90, 1.0],
+              colors: [
+                Color(0x33000000),
+                Colors.transparent,
+                Colors.transparent,
+                Color(0x14FBF6EF),
+                Color(0x40FBF6EF),
+                Color(0x8CFBF6EF),
+                Color(0xD9FBF6EF),
+                cream,
+              ],
             ),
           ),
         ),
@@ -245,27 +356,40 @@ class SplashPage extends StatelessWidget {
           child: Padding(
             padding: const EdgeInsets.fromLTRB(24, 12, 24, 28),
             child: Column(children: [
-              Image.asset('assets/images/logo-transparent.png', height: 120),
-              Text('قُمرية', style: head(52, plum)),
-              const Text('G O M R I Y A',
-                  style: TextStyle(
-                      color: Color(0xFF966432),
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 2)),
+              _rise(
+                  _seg(0.02, 0.30),
+                  Image.asset('assets/images/logo-transparent.png',
+                      height: 118)),
+              _rise(_seg(0.10, 0.38), Text('قُمرية', style: head(54, plum))),
+              _rise(
+                  _seg(0.18, 0.44),
+                  const Text('G O M R I Y A',
+                      style: TextStyle(
+                          color: Color(0xFF966432),
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 3))),
               const Spacer(),
-              Text('قطعتك البتحبيها، تصلك لحد عندك',
-                  style: head(26, plum), textAlign: TextAlign.center),
+              _rise(
+                  _seg(0.34, 0.60),
+                  Text('قطعتك البتحبيها، تصلك لحد عندك',
+                      style: head(27, plum), textAlign: TextAlign.center)),
               const SizedBox(height: 6),
-              const Text('اختاري من شي إن، وخلّي الباقي علينا',
-                  style: TextStyle(color: muted, fontSize: 16)),
-              const SizedBox(height: 20),
-              ElevatedButton(
-                onPressed: () => Navigator.pushReplacement(
-                    context,
-                    MaterialPageRoute(
-                        builder: (_) =>
-                            store.loggedIn ? const Shell() : const AuthPage())),
-                child: const Text('ابدئي التسوق'),
+              _rise(
+                  _seg(0.42, 0.66),
+                  const Text('اختاري من شي إن، وخلّي الباقي علينا',
+                      style: TextStyle(color: muted, fontSize: 16))),
+              const SizedBox(height: 22),
+              _rise(
+                _seg(0.50, 0.78),
+                ElevatedButton(
+                  onPressed: () => Navigator.pushReplacement(
+                      context,
+                      MaterialPageRoute(
+                          builder: (_) =>
+                              store.loggedIn ? const Shell() : const AuthPage())),
+                  child: const Text('ابدئي التسوق'),
+                ),
+                dy: 34,
               ),
             ]),
           ),
@@ -509,14 +633,59 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   final codeC = TextEditingController();
-  void openCode() {
+  bool busy = false;
+  Future<void> openCode() async {
     final t = codeC.text.trim();
     if (t.length < 5) {
       snack(context, 'الصقي كود القطعة أو رابطها أولاً');
       return;
     }
-    Navigator.push(context,
-        MaterialPageRoute(builder: (_) => ProductPage(product: catalogue.first)));
+    setState(() => busy = true);
+    try {
+      Map? d;
+      try {
+        final res = await Supabase.instance.client.functions
+            .invoke('resolve-product', body: {'input': t})
+            .timeout(const Duration(seconds: 12));
+        final data = res.data;
+        if (data is Map &&
+            '${data['title'] ?? ''}'.isNotEmpty &&
+            '${data['image'] ?? ''}'.startsWith('http') &&
+            ((data['priceSar'] as num?) ?? 0) > 0) {
+          d = data;
+        }
+      } catch (_) {
+        d = null;
+      }
+      if (d == null) {
+        if (!mounted) return;
+        d = await Navigator.push<Map<String, dynamic>>(
+            context,
+            MaterialPageRoute(
+                builder: (_) => SheinResolverPage(input: t)));
+      }
+      if (d == null) throw Exception('not_resolved');
+      final sizes = (d['sizes'] as List?)?.cast<String>() ?? <String>[];
+      final colors = (d['colors'] as List?)?.cast<String>() ?? <String>[];
+      final product = Product(
+        'shein-${d['goodsId'] ?? t}',
+        '${d['title']}',
+        colors.isEmpty ? 'قطعة من شي إن، اختاري المقاس المناسب' : 'الألوان المتاحة: ${colors.join('، ')}',
+        '${d['image']}',
+        (d['priceSar'] as num),
+        sizes: sizes.isEmpty ? const ['S', 'M', 'L', 'XL', '2XL'] : sizes,
+        colors: colors,
+      );
+      if (!mounted) return;
+      Navigator.push(context,
+          MaterialPageRoute(builder: (_) => ProductPage(product: product)));
+    } catch (_) {
+      if (mounted) {
+        snack(context, 'ما قدرنا نجيب القطعة، تأكدي من الرابط أو الكود وحاولي مرة أخرى');
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
   }
 
   @override
@@ -566,16 +735,35 @@ class _HomePageState extends State<HomePage> {
             ),
           ),
           const SizedBox(height: 12),
-          ElevatedButton(onPressed: openCode, child: const Text('شوفي قطعتك')),
+          ElevatedButton(
+              onPressed: busy ? null : openCode,
+              child: busy
+                  ? const Row(mainAxisSize: MainAxisSize.min, children: [
+                      SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)),
+                      SizedBox(width: 10),
+                      Text('بنجيب قطعتك...'),
+                    ])
+                  : const Text('شوفي قطعتك')),
           const SizedBox(height: 18),
           Wrap(spacing: 10, children: [
-            for (final c in ['فساتين', 'عبايات', 'مناسبات', 'يومي'])
-              Chip(
-                  label: Text(c),
-                  backgroundColor: soft,
-                  side: BorderSide.none,
-                  labelStyle: const TextStyle(
-                      color: plum, fontWeight: FontWeight.w600)),
+            for (final (i, c) in ['فساتين', 'عبايات', 'مناسبات', 'يومي'].indexed)
+              RiseIn(
+                index: i,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: line),
+                    boxShadow: const [
+                      BoxShadow(color: Color(0x14B06242), blurRadius: 10, offset: Offset(0, 4))
+                    ],
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
+                  child: Text(c,
+                      style: const TextStyle(
+                          color: plum, fontWeight: FontWeight.w700, fontSize: 15)),
+                ),
+              ),
           ]),
           const SizedBox(height: 22),
           Text('قطع تعجبك', style: head(24, plum)),
@@ -591,12 +779,13 @@ class _HomePageState extends State<HomePage> {
             itemCount: catalogue.length,
             itemBuilder: (_, i) {
               final p = catalogue[i];
-              return InkWell(
-                borderRadius: BorderRadius.circular(20),
+              return RiseIn(index: i, child: InkWell(
+                borderRadius: BorderRadius.circular(22),
                 onTap: () => Navigator.push(context,
                     MaterialPageRoute(builder: (_) => ProductPage(product: p))),
                 child: Card(
-                  elevation: 0,
+                  elevation: 3,
+                  shadowColor: const Color(0x26B06242),
                   color: Colors.white,
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(20),
@@ -616,16 +805,17 @@ class _HomePageState extends State<HomePage> {
                                     style: const TextStyle(
                                         fontWeight: FontWeight.w700)),
                                 const SizedBox(height: 4),
-                                Text('${p.priceSar} ريالاً',
+                                Text('${fmt(p.priceSar)} ريالاً',
                                     style: const TextStyle(
                                         color: plum,
-                                        fontWeight: FontWeight.w700,
-                                        fontSize: 16)),
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 18,
+                                        letterSpacing: 0.2)),
                               ]),
                         ),
                       ]),
                 ),
-              );
+              ));
             },
           ),
         ]),
@@ -642,7 +832,7 @@ class ProductPage extends StatefulWidget {
 }
 
 class _ProductPageState extends State<ProductPage> {
-  String size = 'M';
+  late String size = widget.product.sizes.contains('M') ? 'M' : widget.product.sizes.first;
   @override
   Widget build(BuildContext context) {
     final p = widget.product;
@@ -650,8 +840,7 @@ class _ProductPageState extends State<ProductPage> {
     return Scaffold(
       appBar: AppBar(title: Text(p.name, style: head(20))),
       body: ListView(children: [
-        Image.asset(p.image,
-            height: 480, width: double.infinity, fit: BoxFit.cover),
+        productImage(p, height: 480, width: double.infinity),
         Padding(
           padding: const EdgeInsets.all(20),
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -660,7 +849,7 @@ class _ProductPageState extends State<ProductPage> {
                   child: Text(p.name,
                       style: const TextStyle(
                           fontSize: 21, fontWeight: FontWeight.w700))),
-              Text('${p.priceSar} ريالاً',
+              Text('${fmt(p.priceSar)} ريالاً',
                   style: const TextStyle(
                       fontSize: 21,
                       fontWeight: FontWeight.w700,
@@ -683,7 +872,7 @@ class _ProductPageState extends State<ProductPage> {
             Text('المقاس', style: head(20, plum)),
             const SizedBox(height: 10),
             Wrap(spacing: 10, children: [
-              for (final s in ['S', 'M', 'L', 'XL', '2XL'])
+              for (final s in p.sizes)
                 ChoiceChip(
                   label: Text(s,
                       style: TextStyle(
@@ -755,8 +944,9 @@ class _CartPageState extends State<CartPage> {
                     child: ListTile(
                       leading: ClipRRect(
                           borderRadius: BorderRadius.circular(12),
-                          child: Image.asset(store.cart[i]['image'],
-                              width: 54, height: 64, fit: BoxFit.cover)),
+                          child: ('${store.cart[i]['image']}').startsWith('http')
+                              ? Image.network(store.cart[i]['image'], width: 54, height: 64, fit: BoxFit.cover)
+                              : Image.asset(store.cart[i]['image'], width: 54, height: 64, fit: BoxFit.cover)),
                       title: Text(
                           '${store.cart[i]['name']}، مقاس ${store.cart[i]['size']}',
                           style:
