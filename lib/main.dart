@@ -362,6 +362,10 @@ class _AuthPageState extends State<AuthPage> {
   }
 
   String _authMsg(String m) {
+    if (m.contains('Error sending confirmation email') ||
+        m.contains('sending')) {
+      return 'تعذر إرسال إيميل التأكيد حالياً، حاولي بعد قليل أو تواصلي مع الدعم الفني';
+    }
     if (m.contains('already registered')) return 'هذا البريد مسجل من قبل، سجّلي دخولك';
     if (m.contains('Invalid login')) return 'البريد أو كلمة المرور غير صحيحة';
     if (m.contains('Email not confirmed')) {
