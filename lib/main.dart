@@ -435,6 +435,46 @@ class Store extends ChangeNotifier {
     save();
   }
 
+  bool syncingOrders = false;
+  Future<void> syncOrders() async {
+    if (syncingOrders) return;
+    syncingOrders = true;
+    try {
+      final client = Supabase.instance.client;
+      final uid = client.auth.currentUser?.id;
+      if (uid == null) return;
+      final rows = await client.from('orders').select()
+          .eq('user_id', uid).order('created_at', ascending: false);
+      final remote = <Map<String, dynamic>>[];
+      for (final r in (rows as List)) {
+        final m = (r as Map).cast<String, dynamic>();
+        remote.add({
+          'remoteId': m['id'],
+          'no': m['order_no'] ?? m['id'],
+          'items': m['items'] is String ? m['items'] : '${m['items']}',
+          'totalSdg': m['total_sdg'] ?? 0,
+          'status': m['status'] ?? 'بانتظار تأكيد الدفع',
+          'paymentStatus': m['payment_status'] ?? 'pending',
+          'stage': m['stage'] ?? 0,
+          'date': m['created_at'],
+        });
+      }
+      if (remote.isNotEmpty) {
+        final remoteKeys = remote.map((e) => '${e['remoteId']}|${e['no']}').toSet();
+        final localOnly = orders.where((o) =>
+            o['remoteId'] == null &&
+            !remoteKeys.contains('${o['remoteId']}|${o['no']}') &&
+            !remote.any((r) => r['totalSdg'] == o['totalSdg'] && r['items'] == o['items'])).toList();
+        orders = [...remote, ...localOnly];
+        await save();
+      }
+    } catch (_) {
+    } finally {
+      syncingOrders = false;
+      notifyListeners();
+    }
+  }
+
   Future<Map<String, dynamic>> placeOrder(String? noticePath) async {
     final order = <String, dynamic>{
       'no': 1043 + orders.length,
@@ -463,7 +503,7 @@ class Store extends ChangeNotifier {
               .upload(path, File(noticePath));
           noticeUrl = path;
         }
-        await client.from('orders').insert({
+        final inserted = await client.from('orders').insert({
           'user_id': uid,
           'customer_name': name,
           'customer_phone': phone,
@@ -473,7 +513,11 @@ class Store extends ChangeNotifier {
           'status': order['status'],
           'payment_status': 'pending',
           'bankak_notice_url': noticeUrl,
-        });
+        }).select().single();
+        order['remoteId'] = inserted['id'];
+        if (inserted['order_no'] != null) order['no'] = inserted['order_no'];
+        order['paymentStatus'] = 'pending';
+        await save();
       }
     } catch (_) {}
     return order;
@@ -1356,6 +1400,7 @@ class _HomePageState extends State<HomePage> {
             .timeout(const Duration(seconds: 12));
         final data = res.data;
         if (data is Map &&
+            isProductData('${data['title'] ?? ''}', '${data['image'] ?? ''}') &&
             '${data['title'] ?? ''}'.isNotEmpty &&
             '${data['image'] ?? ''}'.startsWith('http') &&
             ((data['priceSar'] as num?) ?? 0) > 0) {
@@ -2499,8 +2544,18 @@ class _PaymentPageState extends State<PaymentPage> {
   );
 }
 
-class OrdersPage extends StatelessWidget {
+class OrdersPage extends StatefulWidget {
   const OrdersPage({super.key});
+  @override
+  State<OrdersPage> createState() => _OrdersPageState();
+}
+
+class _OrdersPageState extends State<OrdersPage> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => store.syncOrders());
+  }
   static const stages = [
     ('تم تأكيد الطلب', 'استلمنا دفعك وبدأنا تجهيز طلبك'),
     ('تم شراء القطع', 'قطعك في طريقها إلى مستودع الشحن'),
@@ -2514,10 +2569,14 @@ class OrdersPage extends StatelessWidget {
       animation: store,
       builder: (_, _) => Scaffold(
         appBar: AppBar(title: Text('طلباتي', style: head(26, plum))),
-        body: store.orders.isEmpty
-            ? emptyState(Icons.receipt_long_outlined, 'لا توجد طلبات بعد',
-                'أول طلب ليك حيظهر هنا، وتتابعي رحلته خطوة بخطوة')
+        body: RefreshIndicator(
+          color: plum,
+          onRefresh: store.syncOrders,
+          child: store.orders.isEmpty
+            ? ListView(children: [SizedBox(height: 180), emptyState(Icons.receipt_long_outlined, 'لا توجد طلبات بعد',
+                'أول طلب ليك حيظهر هنا، وتتابعي رحلته خطوة بخطوة')])
             : ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
                 padding: const EdgeInsets.all(20),
                 children: [
                   for (final o in store.orders) ...[
@@ -2546,6 +2605,38 @@ class OrdersPage extends StatelessWidget {
                         ),
                       ),
                     ),
+                    if (o['paymentStatus'] == 'approved') ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFE3F2E8),
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        child: const Row(children: [
+                          Icon(Icons.verified_rounded, color: Color(0xFF1E7B45)),
+                          SizedBox(width: 10),
+                          Expanded(child: Text('تم تأكيد دفعك، طلبك بدأ التجهيز',
+                              style: TextStyle(fontWeight: FontWeight.w800, color: Color(0xFF1E7B45)))),
+                        ]),
+                      ),
+                    ],
+                    if (o['paymentStatus'] == 'rejected') ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFBE7E7),
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        child: const Row(children: [
+                          Icon(Icons.error_outline_rounded, color: Color(0xFFB3261E)),
+                          SizedBox(width: 10),
+                          Expanded(child: Text('لم يتم تأكيد الدفع، تواصلي مع الدعم الفني',
+                              style: TextStyle(fontWeight: FontWeight.w800, color: Color(0xFFB3261E)))),
+                        ]),
+                      ),
+                    ],
                     const SizedBox(height: 14),
                     for (var i = 0; i < stages.length; i++)
                       RiseIn(
@@ -2636,6 +2727,7 @@ class OrdersPage extends StatelessWidget {
                   ),
                 ],
               ),
+        ),
       ),
     );
   }
