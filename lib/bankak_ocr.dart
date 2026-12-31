@@ -1,8 +1,15 @@
+import 'dart:io';
+
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 
 /// On-device OCR of a Bankak transfer notice. Assist only: the admin still
 /// verifies the real account record before approving payment.
 Future<Map<String, dynamic>> readBankakNotice(String path) async {
+  // ML Kit text recognition crashes natively on iOS in sideloaded builds
+  // (process exits, uncatchable from Dart). OCR is assist-only, so on iOS
+  // we skip it entirely: the notice image still uploads and the admin
+  // verifies the real account record. Android keeps on-device OCR.
+  if (Platform.isIOS) return parseBankakText('');
   final recognizer = TextRecognizer(script: TextRecognitionScript.latin);
   try {
     final result = await recognizer.processImage(InputImage.fromFilePath(path));
