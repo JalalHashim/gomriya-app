@@ -1,11 +1,21 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import 'package:webview_flutter_android/webview_flutter_android.dart';
+import 'package:webview_flutter_wkwebview/webview_flutter_wkwebview.dart';
 
 const _plum = Color(0xFF5C2440);
 const _cream = Color(0xFFFBF6EF);
 const _muted = Color(0xFF856C69);
+const _gold = Color(0xFFC4964A);
+
+/// SHEIN Saudi on www (m. loops through risk/challenge far more often in
+/// embedded WebViews, and a solved check there often bounces straight back
+/// with "verification failed").
+String _productUrl(String goodsId) =>
+    'https://www.shein.com/sa/product-p-$goodsId.html';
 
 /// Builds the SHEIN Saudi URL to open for a pasted link or short code.
 String? sheinUrlFor(String rawInput) {
@@ -13,13 +23,21 @@ String? sheinUrlFor(String rawInput) {
   final link = RegExp(r'https?://[^\s]+').firstMatch(raw)?.group(0);
   if (link != null) {
     final goodsId = goodsIdOf(link);
-    if (goodsId != null) {
-      return 'https://m.shein.com/sa/product-p-$goodsId.html';
+    if (goodsId != null) return _productUrl(goodsId);
+    // Normalise any shein host (m./ar./us.) to the Saudi www store.
+    final uri = Uri.tryParse(link);
+    if (uri != null && uri.host.contains('shein.')) {
+      return Uri(
+        scheme: 'https',
+        host: 'www.shein.com',
+        path: uri.path.startsWith('/sa/') ? uri.path : '/sa${uri.path}',
+        query: uri.query.isEmpty ? null : uri.query,
+      ).toString();
     }
     return link;
   }
   final code = RegExp(r'\b[A-Za-z0-9]{6,10}\b').firstMatch(raw)?.group(0);
-  if (code != null) return 'https://m.shein.com/sa/search/$code';
+  if (code != null) return 'https://www.shein.com/sa/pdsearch/$code/';
   return null;
 }
 
@@ -27,6 +45,12 @@ String? goodsIdOf(String s) =>
     RegExp(r'product-p-(\d+)').firstMatch(s)?.group(1) ??
     RegExp(r'[?&]goods_id=(\d+)').firstMatch(s)?.group(1) ??
     RegExp(r'goods_id["\x27:\s]+(\d{6,})').firstMatch(s)?.group(1);
+
+bool _isChallengeUrl(String? url) =>
+    url != null &&
+    (url.contains('risk/challenge') ||
+        url.contains('captcha') ||
+        url.contains('/challenge'));
 
 const _extractJs = r'''
 (() => {
@@ -59,7 +83,9 @@ const _extractJs = r'''
   const url = location.href;
   const gid = (url.match(/product-p-(\d+)/) || url.match(/[?&]goods_id=(\d+)/) ||
     html.match(/goods_id["':\s]+(\d{6,})/) || [])[1] || '';
-  const challenge = /risk\/challenge|captcha_type|slide to verify|verify you are human|are you a robot/i.test(html) && !meta('og:title');
+  const bodyText = document.body ? document.body.innerText.slice(0, 4000) : '';
+  const challenge = /risk\/challenge|captcha_type/.test(url) ||
+    (/slide to verify|verify you are human|are you a robot|verification failed/i.test(bodyText) && !meta('og:title'));
   return JSON.stringify({
     title: title, image: image, priceSar: parseFloat(price) || 0,
     sizes: Array.from(sizeSet), colors: Array.from(colorSet),
@@ -68,10 +94,18 @@ const _extractJs = r'''
 })()
 ''';
 
-/// Loads the SHEIN page in an in-app WebView (customer's own connection/IP,
-/// which SHEIN does not block like datacenter IPs) and extracts product data.
-/// The WebView stays covered by a loading overlay unless SHEIN shows a bot
-/// check, in which case it is revealed so the customer can solve it once.
+/// Loads the SHEIN page in an in-app WebView (customer's own connection/IP)
+/// and extracts product data. Key rules learned from real failures:
+/// - Platform-matching UA (an Android UA on iPhone trips SHEIN risk checks
+///   and a correctly solved captcha still returns "verification failed").
+/// - While a challenge is on screen we inject NO JavaScript and never
+///   reload; we only watch the URL passively. Polling JS during the check
+///   interferes with it.
+/// - After the URL leaves the challenge, wait for SHEIN to set its cookies
+///   and settle, then extract; if it bounces back, retry the product page
+///   once (cookies from the solved check usually carry over).
+/// - Failure is never a dead end: Arabic retry UI over the still-visible
+///   WebView.
 class SheinResolverPage extends StatefulWidget {
   final String input;
   const SheinResolverPage({super.key, required this.input});
@@ -84,28 +118,88 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
   Timer? _poll;
   Timer? _deadline;
   bool _challengeVisible = false;
+  bool _failed = false;
   bool _done = false;
+  bool _extracting = false;
   int _attempts = 0;
+  int _challengeRounds = 0;
+  String? _targetUrl;
   String? _navigatedToProduct;
+  bool _retriedAfterChallenge = false;
+
+  String get _userAgent => Platform.isIOS
+      ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) '
+          'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 '
+          'Mobile/15E148 Safari/604.1'
+      : 'Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 '
+          '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 
   @override
   void initState() {
     super.initState();
-    final url = sheinUrlFor(widget.input);
-    _controller = WebViewController()
+    _targetUrl = sheinUrlFor(widget.input);
+
+    late final PlatformWebViewControllerCreationParams params;
+    if (WebViewPlatform.instance is WebKitWebViewPlatform) {
+      params = WebKitWebViewControllerCreationParams(
+        allowsInlineMediaPlayback: true,
+        mediaTypesRequiringUserAction: const <PlaybackMediaTypes>{},
+      );
+    } else {
+      params = const PlatformWebViewControllerCreationParams();
+    }
+    _controller = WebViewController.fromPlatformCreationParams(params)
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..setUserAgent(
-          'Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36')
+      ..setUserAgent(_userAgent)
+      ..setBackgroundColor(_cream)
       ..setNavigationDelegate(NavigationDelegate(
-        onPageFinished: (_) => _scheduleExtract(const Duration(milliseconds: 800)),
+        onPageStarted: (url) {
+          if (_isChallengeUrl(url)) _showChallenge();
+        },
+        onPageFinished: (url) {
+          if (_done || _failed) return;
+          if (_isChallengeUrl(url)) {
+            _showChallenge();
+            _watchChallenge();
+          } else if (_challengeVisible) {
+            // Challenge solved and SHEIN moved on: let cookies settle.
+            _onChallengeSolved();
+          } else {
+            _scheduleExtract(const Duration(milliseconds: 1200));
+          }
+        },
         onWebResourceError: (_) {},
       ));
-    if (url == null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _finish(null));
-    } else {
-      _controller.loadRequest(Uri.parse(url));
+
+    // Android: accept third-party cookies (SHEIN risk check sets its pass
+    // cookie cross-site) and DOM storage is on by default in the plugin.
+    final platform = _controller.platform;
+    if (platform is AndroidWebViewController) {
+      AndroidWebViewCookieManager(
+              AndroidWebViewCookieManagerCreationParams.fromPlatformWebViewCookieManagerCreationParams(
+                  const PlatformWebViewCookieManagerCreationParams()))
+          .setAcceptThirdPartyCookies(platform, true);
+      platform.setMediaPlaybackRequiresUserGesture(false);
     }
-    _deadline = Timer(const Duration(seconds: 75), () => _finish(null));
+
+    if (_targetUrl == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _showFailed());
+    } else {
+      _load(_targetUrl!);
+    }
+    _armDeadline();
+  }
+
+  void _armDeadline() {
+    _deadline?.cancel();
+    // Generous: solving a check by hand takes time.
+    _deadline = Timer(const Duration(seconds: 180), _showFailed);
+  }
+
+  void _load(String url) {
+    _controller.loadRequest(Uri.parse(url), headers: const {
+      'Accept-Language': 'ar-SA,ar;q=0.9,en;q=0.8',
+    });
   }
 
   @override
@@ -123,24 +217,86 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
     Navigator.pop(context, result);
   }
 
+  void _showFailed() {
+    if (_done || !mounted) return;
+    _poll?.cancel();
+    _deadline?.cancel();
+    setState(() {
+      _failed = true;
+      _challengeVisible = true; // keep WebView visible behind the retry card
+    });
+  }
+
+  void _retryManually() {
+    setState(() {
+      _failed = false;
+      _challengeVisible = false;
+      _attempts = 0;
+      _challengeRounds = 0;
+      _retriedAfterChallenge = false;
+      _navigatedToProduct = null;
+    });
+    _armDeadline();
+    // Reload the original target; cookies from any solved check persist in
+    // the WebView store, so the second pass usually goes straight through.
+    if (_targetUrl != null) _load(_targetUrl!);
+  }
+
+  void _showChallenge() {
+    if (!_challengeVisible && mounted) {
+      setState(() => _challengeVisible = true);
+    }
+  }
+
+  /// Passive watch only: read the current URL, inject nothing, reload
+  /// nothing, while the customer solves the check.
+  void _watchChallenge() {
+    _poll?.cancel();
+    _poll = Timer(const Duration(seconds: 2), () async {
+      if (_done || _failed || !mounted) return;
+      final url = await _controller.currentUrl();
+      if (!_isChallengeUrl(url)) {
+        _onChallengeSolved();
+      } else {
+        _watchChallenge();
+      }
+    });
+  }
+
+  void _onChallengeSolved() {
+    _poll?.cancel();
+    _challengeRounds++;
+    _attempts = 0;
+    if (mounted) setState(() => _challengeVisible = false);
+    _armDeadline();
+    // Give SHEIN a few seconds to set pass cookies / redirect, then read.
+    _scheduleExtract(const Duration(seconds: 3));
+  }
+
   void _scheduleExtract(Duration delay) {
+    if (_challengeVisible) return; // never inject JS during a check
     _poll?.cancel();
     _poll = Timer(delay, _extract);
   }
 
   Future<void> _extract() async {
-    if (_done || !mounted) return;
+    if (_done || _failed || _extracting || !mounted) return;
+    if (_challengeVisible) return;
+    _extracting = true;
     Map<String, dynamic> d;
     try {
       final raw = await _controller.runJavaScriptReturningResult(_extractJs);
       var s = raw.toString();
-      // Android returns a JSON-encoded string, iOS the raw string.
       if (s.startsWith('"')) s = jsonDecode(s) as String;
       d = (jsonDecode(s) as Map).cast<String, dynamic>();
     } catch (_) {
+      _extracting = false;
       _retry();
       return;
     }
+    _extracting = false;
+    if (_done || !mounted) return;
+
     final title = '${d['title'] ?? ''}'.trim();
     final image = '${d['image'] ?? ''}'.trim();
     final price = (d['priceSar'] as num?)?.toDouble() ?? 0;
@@ -148,19 +304,34 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
       _finish(d);
       return;
     }
-    if (d['challenge'] == true) {
-      if (!_challengeVisible && mounted) {
-        setState(() => _challengeVisible = true);
-      }
-      _scheduleExtract(const Duration(seconds: 2));
-      return;
-    }
+
     final gid = '${d['goodsId'] ?? ''}';
     final currentUrl = '${d['url'] ?? ''}';
-    if (gid.isNotEmpty && !currentUrl.contains(gid) && _navigatedToProduct != gid) {
+
+    if (d['challenge'] == true || _isChallengeUrl(currentUrl)) {
+      // Bounced back into a check after solving once: one clean retry of
+      // the product page (pass cookies usually stick), then show the
+      // check again for a second solve, then the Arabic retry card.
+      if (_challengeRounds >= 1 && !_retriedAfterChallenge && gid.isNotEmpty) {
+        _retriedAfterChallenge = true;
+        await Future<void>.delayed(const Duration(seconds: 2));
+        if (!_done && mounted) _load(_productUrl(gid));
+        return;
+      }
+      if (_challengeRounds >= 3) {
+        _showFailed();
+        return;
+      }
+      _showChallenge();
+      _watchChallenge();
+      return;
+    }
+
+    if (gid.isNotEmpty &&
+        !currentUrl.contains(gid) &&
+        _navigatedToProduct != gid) {
       _navigatedToProduct = gid;
-      await _controller
-          .loadRequest(Uri.parse('https://m.shein.com/sa/product-p-$gid.html'));
+      _load(_productUrl(gid));
       return;
     }
     _retry();
@@ -168,11 +339,11 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
 
   void _retry() {
     _attempts++;
-    if (_attempts > 14) {
-      _finish(null);
+    if (_attempts > 20) {
+      _showFailed();
       return;
     }
-    _scheduleExtract(const Duration(milliseconds: 1500));
+    _scheduleExtract(const Duration(milliseconds: 1800));
   }
 
   @override
@@ -180,13 +351,14 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('بنجيب قطعتك',
-            style: TextStyle(fontFamily: 'ElMessiri', color: _plum, fontSize: 20)),
+            style:
+                TextStyle(fontFamily: 'ElMessiri', color: _plum, fontSize: 20)),
         backgroundColor: _cream,
         foregroundColor: _plum,
         elevation: 0,
       ),
       body: Column(children: [
-        if (_challengeVisible)
+        if (_challengeVisible && !_failed)
           Container(
             width: double.infinity,
             color: const Color(0xFFF7ECE4),
@@ -200,7 +372,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
         Expanded(
           child: Stack(children: [
             WebViewWidget(controller: _controller),
-            if (!_challengeVisible)
+            if (!_challengeVisible && !_failed)
               Container(
                 color: _cream,
                 alignment: Alignment.center,
@@ -210,6 +382,59 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
                   Text('لحظات وبنجيب ليك القطعة بسعرها ومقاساتها',
                       style: TextStyle(color: _muted, fontSize: 15)),
                 ]),
+              ),
+            if (_failed)
+              Positioned(
+                left: 16,
+                right: 16,
+                bottom: 24,
+                child: Card(
+                  color: Colors.white,
+                  elevation: 8,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(20)),
+                  child: Padding(
+                    padding: const EdgeInsets.all(20),
+                    child: Column(mainAxisSize: MainAxisSize.min, children: [
+                      const Text('ما قدرنا نجيب القطعة هسي',
+                          style: TextStyle(
+                              color: _plum,
+                              fontSize: 18,
+                              fontWeight: FontWeight.w700)),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'شي إن أخّر التحقق شوية. اضغطي حاولي مرة أخرى، وغالباً بتظهر طوالي. ولو ما ظهرت، تأكدي من الرابط أو الكود.',
+                        style: TextStyle(color: _muted, height: 1.5),
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 16),
+                      Row(children: [
+                        Expanded(
+                          child: FilledButton(
+                            onPressed: _retryManually,
+                            style: FilledButton.styleFrom(
+                                backgroundColor: _plum,
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 14)),
+                            child: const Text('حاولي مرة أخرى'),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: () => _finish(null),
+                            style: OutlinedButton.styleFrom(
+                                foregroundColor: _gold,
+                                side: const BorderSide(color: _gold),
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 14)),
+                            child: const Text('إلغاء'),
+                          ),
+                        ),
+                      ]),
+                    ]),
+                  ),
+                ),
               ),
           ]),
         ),
