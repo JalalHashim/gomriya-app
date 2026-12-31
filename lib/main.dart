@@ -3672,21 +3672,20 @@ class _PaymentPageState extends State<PaymentPage> {
           _step(2, 'ارفعي إشعار التحويل', 'صورة واضحة للمبلغ ورقم العملية'),
           _step(3, 'استلمي تأكيد الطلب', 'بنرسل ليك رقم الطلب وموعد التوصيل'),
           const SizedBox(height: 16),
-          OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(
-              minimumSize: const Size.fromHeight(56),
-              foregroundColor: plum,
-              side: const BorderSide(color: plum),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(18),
+          if (notice == null)
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size.fromHeight(56),
+                foregroundColor: plum,
+                side: const BorderSide(color: plum),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(18),
+                ),
               ),
+              icon: const Icon(Icons.upload_file),
+              label: const Text('رفع إشعار التحويل'),
+              onPressed: busy ? null : _pickNotice,
             ),
-            icon: const Icon(Icons.upload_file),
-            label: Text(
-              notice == null ? 'رفع إشعار التحويل' : 'استبدال الإشعار',
-            ),
-            onPressed: busy ? null : _pickNotice,
-          ),
           if (notice != null) ...[
             const SizedBox(height: 12),
             ClipRRect(
