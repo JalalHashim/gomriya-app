@@ -25,8 +25,12 @@ String? sheinUrlFor(String rawInput) {
   if (link != null) {
     final goodsId = goodsIdOf(link);
     if (goodsId != null) return _productUrl(goodsId);
-    // Normalise any shein host (m./ar./us.) to the Saudi www store.
+    // Share short-links (onelink.shein.com/65/...) must be loaded as-is so
+    // the WebView follows SHEIN's redirect to the real product; rewriting
+    // the host breaks them.
     final uri = Uri.tryParse(link);
+    if (uri != null && uri.host.startsWith('onelink.')) return link;
+    // Normalise any shein host (m./ar./us.) to the Saudi www store.
     if (uri != null && uri.host.contains('shein.')) {
       return Uri(
         scheme: 'https',
@@ -37,14 +41,46 @@ String? sheinUrlFor(String rawInput) {
     }
     return link;
   }
-  final code = RegExp(r'\b[A-Za-z0-9]{6,10}\b').firstMatch(raw)?.group(0);
+  // Numeric Item ID (what customers actually find in the SHEIN app, e.g.
+  // 74142521, possibly labelled "Item ID: 74142521") is the goods_id:
+  // open the product page directly.
+  final itemId = RegExp(r'(?:item[\s_-]*id|goods[\s_-]*id)[:\s#]*(\d{6,12})',
+              caseSensitive: false)
+          .firstMatch(raw)
+          ?.group(1) ??
+      RegExp(r'^\d{6,12}$').firstMatch(raw)?.group(0);
+  if (itemId != null) return _productUrl(itemId);
+  // Short code / SKU: search, but extraction is strict — accepted only
+  // when SHEIN redirects to a URL carrying the goods_id (affiliate
+  // landing), then verified on the exact product page. Search-result
+  // candidates are recommendations and are never accepted, so a code
+  // either returns its own product or fails, never a wrong one.
+  final code = RegExp(r'\b(?:[A-Za-z0-9]{6,10}|(?:sz|sw|sh)[a-z0-9]{10,})\b',
+          caseSensitive: false)
+      .firstMatch(raw)
+      ?.group(0);
   if (code != null) return 'https://www.shein.com/sa/pdsearch/$code/';
   return null;
 }
 
+/// The goods_id the customer actually asked for, parsed from her input
+/// only (product link, goods_id/item_id param, labelled or bare numeric
+/// Item ID). Null for short codes, SKUs and onelink share links, where the
+/// id is learned from the redirect's final URL instead.
+String? expectedGoodsIdOf(String rawInput) {
+  final raw = rawInput.trim();
+  final fromLink = goodsIdOf(raw);
+  if (fromLink != null) return fromLink;
+  return RegExp(r'(?:item[\s_-]*id|goods[\s_-]*id)[:\s#]*(\d{6,12})',
+              caseSensitive: false)
+          .firstMatch(raw)
+          ?.group(1) ??
+      RegExp(r'^\d{6,12}$').firstMatch(raw)?.group(0);
+}
+
 String? goodsIdOf(String s) =>
     RegExp(r'product-p-(\d+)').firstMatch(s)?.group(1) ??
-    RegExp(r'[?&]goods_id=(\d+)').firstMatch(s)?.group(1) ??
+    RegExp(r'[?&](?:goods_id|item_id)=(\d+)').firstMatch(s)?.group(1) ??
     RegExp(r'goods_id["\x27:\s]+(\d{6,})').firstMatch(s)?.group(1);
 
 /// Generic SHEIN homepage/landing data must never be shown as a product
@@ -77,9 +113,11 @@ const _extractJs = r'''
   };
   const html = document.documentElement ? document.documentElement.innerHTML : '';
   const pick = (re) => { const m = html.match(re); return m ? m[1] : ''; };
-  let title = meta('og:title') || pick(/"goods_name"\s*:\s*"([^"]+)"/) || document.title || '';
+  // og tags only, from this page's head: body JSON (goods_name/goods_img)
+  // belongs to recommended products as often as to the product itself.
+  let title = meta('og:title') || '';
   title = title.replace(/\s*\|\s*SHEIN.*$/i, '').trim();
-  let image = meta('og:image') || pick(/"goods_img"\s*:\s*"([^"]+)"/);
+  let image = meta('og:image') || '';
   if (image.startsWith('//')) image = 'https:' + image;
   const price = meta('product:price:amount') ||
     pick(/"salePrice"\s*:\s*\{[^}]*"amount"\s*:\s*"?([\d.]+)/) ||
@@ -98,8 +136,12 @@ const _extractJs = r'''
   const colorRe = /"color"\s*:\s*"([^"]{2,30})"/gi;
   let cm; while ((cm = colorRe.exec(html)) !== null && colorSet.size < 8) colorSet.add(cm[1]);
   const url = location.href;
-  const gid = (url.match(/product-p-(\d+)/) || url.match(/[?&]goods_id=(\d+)/) ||
-    html.match(/goods_id["':\s]+(\d{6,})/) || [])[1] || '';
+  const canonEl = document.querySelector('link[rel="canonical"]');
+  const canonical = canonEl ? (canonEl.getAttribute('href') || '') : '';
+  // Page identity from URL/canonical only, never the first goods_id in the
+  // body HTML (that is usually a recommended product).
+  const gid = (url.match(/product-p-(\d+)/) || url.match(/[?&](?:goods_id|item_id)=(\d+)/) ||
+    canonical.match(/product-p-(\d+)/) || [])[1] || '';
   const cand = [];
   document.querySelectorAll('a[href]').forEach((a) => {
     const h = a.getAttribute('href') || '';
@@ -112,7 +154,7 @@ const _extractJs = r'''
   return JSON.stringify({
     title: title, image: image, priceSar: parseFloat(price) || 0,
     sizes: Array.from(sizeSet), colors: Array.from(colorSet),
-    goodsId: gid, url: url, challenge: challenge, candidates: cand.slice(0, 10)
+    goodsId: gid, url: url, canonical: canonical, challenge: challenge, candidates: cand.slice(0, 10)
   });
 })()
 ''';
@@ -147,6 +189,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
   int _attempts = 0;
   int _challengeRounds = 0;
   String? _targetUrl;
+  String? _expectedId;
   String? _navigatedToProduct;
   bool _retriedAfterChallenge = false;
 
@@ -161,6 +204,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
   void initState() {
     super.initState();
     _targetUrl = sheinUrlFor(widget.input);
+    _expectedId = expectedGoodsIdOf(widget.input);
 
     late final PlatformWebViewControllerCreationParams params;
     if (WebViewPlatform.instance is WebKitWebViewPlatform) {
@@ -205,6 +249,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
       platform.setMediaPlaybackRequiresUserGesture(false);
     }
 
+    _controller.clearCache();
     if (_targetUrl == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _showFailed());
     } else {
@@ -258,6 +303,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
       _challengeRounds = 0;
       _retriedAfterChallenge = false;
       _navigatedToProduct = null;
+      _expectedId = expectedGoodsIdOf(widget.input);
     });
     _armDeadline();
     // Reload the original target; cookies from any solved check persist in
@@ -320,38 +366,36 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
     _extracting = false;
     if (_done || !mounted) return;
 
+    debugPrint('[gomriya-resolver] url=${d['url']} id=${d['goodsId']} expected=$_expectedId title=${d['title']}');
     final title = '${d['title'] ?? ''}'.trim();
     final image = '${d['image'] ?? ''}'.trim();
     final price = (d['priceSar'] as num?)?.toDouble() ?? 0;
     final pageUrl = '${d['url'] ?? ''}';
     final onProductPage = pageUrl.contains('product-p-');
+    // Strict identity: the page's own id (URL/canonical) must be the id
+    // from the customer's input. For onelink share links the id is learned
+    // from the redirect's final URL, then locked in.
+    final pageId = goodsIdOf(pageUrl) ?? goodsIdOf('${d['canonical'] ?? ''}');
+    if (_expectedId == null && pageId != null) _expectedId = pageId;
+    final idMatches =
+        _expectedId != null && pageId == _expectedId && '${d['goodsId']}' == _expectedId;
     if (onProductPage &&
+        idMatches &&
         isProductData(title, image) &&
         image.startsWith('http') &&
         price > 0) {
       _finish(d);
       return;
     }
-    // Generic homepage/landing/search page: follow the first real product
-    // link found in the DOM instead of showing generic data.
-    final candidates =
-        (d['candidates'] as List?)?.map((e) => '$e').toList() ?? [];
-    final gid0 = '${d['goodsId'] ?? ''}';
-    final nextId = candidates.firstWhere(
-        (c) => c.isNotEmpty && !pageUrl.contains(c) && _navigatedToProduct != c,
-        orElse: () => '');
-    if (!onProductPage && nextId.isNotEmpty) {
-      _navigatedToProduct = nextId;
+    // Landed somewhere else (landing/recommended product): go to the
+    // exact product page for the expected id, never accept other ids.
+    if (_expectedId != null && _navigatedToProduct != _expectedId) {
+      _navigatedToProduct = _expectedId;
       _attempts = 0;
-      _load(_productUrl(nextId));
+      _load(_productUrl(_expectedId!));
       return;
     }
-    if (!onProductPage && gid0.isNotEmpty && _navigatedToProduct != gid0) {
-      _navigatedToProduct = gid0;
-      _attempts = 0;
-      _load(_productUrl(gid0));
-      return;
-    }
+    // Candidates in the DOM are recommendations: never followed.
 
     final gid = '${d['goodsId'] ?? ''}';
     final currentUrl = '${d['url'] ?? ''}';
