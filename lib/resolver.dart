@@ -705,10 +705,10 @@ class _FlyingDoveState extends State<_FlyingDove>
       final pos = _loopAt(u);
       final tan = _loopAt((u + 0.004).clamp(0, 1)) - _loopAt((u - 0.004).clamp(0, 1));
       var flip = (tan.dx / 5).clamp(-1.0, 1.0);
-      if (flip.abs() < 0.25) flip = flip.isNegative ? -0.25 : 0.25;
+      if (flip.abs() < 0.88) flip = flip.isNegative ? -0.88 : 0.88; // no vertical stretch
       final pitch = math.atan2(tan.dy, tan.dx.abs());
-      final rot = (pitch * 0.55 - 0.20 * math.sin(u * math.pi * 2))
-          .clamp(-0.55, 0.55);
+      final rot = (pitch * 0.35 - 0.08 * math.sin(u * math.pi * 2))
+          .clamp(-0.26, 0.26);
       final flapPhase = 11 * u + 1.4 * math.sin(u * math.pi * 2);
       const seq = [1, 2, 3, 2];
       final glide = u > 0.42 && u < 0.60;
@@ -725,7 +725,7 @@ class _FlyingDoveState extends State<_FlyingDove>
             child: Stack(alignment: Alignment.center, children: [
               Image.asset('assets/images/dove-frame-$a.png', height: 110),
               Opacity(
-                opacity: frac,
+                opacity: ((frac - 0.72) / 0.28).clamp(0.0, 1.0),
                 child: Image.asset('assets/images/dove-frame-$b.png', height: 110),
               ),
             ]),

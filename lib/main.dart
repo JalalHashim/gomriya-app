@@ -316,11 +316,12 @@ class _AnimatedDoveState extends State<AnimatedDove>
             final pos = loopAt(u);
             final tan = loopAt((u + 0.004).clamp(0, 1)) - loopAt((u - 0.004).clamp(0, 1));
             dx = pos.dx; dy = pos.dy;
-            flip = (tan.dx / 6).clamp(-1.0, 1.0); // smooth mirror in turn
-            if (flip.abs() < 0.25) flip = flip.isNegative ? -0.25 : 0.25;
+            flip = (tan.dx / 6).clamp(-1.0, 1.0); // mirror in turn, never squeeze
+            // Keep |scaleX| >= 0.88: a deep squeeze stretched her vertically.
+            if (flip.abs() < 0.88) flip = flip.isNegative ? -0.88 : 0.88;
             final pitch = math.atan2(tan.dy, tan.dx.abs());
-            final bank = -0.20 * math.sin(u * math.pi * 2); // lean into curve
-            rot = (pitch * 0.55 + bank).clamp(-0.55, 0.55);
+            final bank = -0.08 * math.sin(u * math.pi * 2); // gentle lean
+            rot = (pitch * 0.35 + bank).clamp(-0.26, 0.26);
             // Wingbeats synced to speed: fast takeoff, glide over the top.
             flapPhase = 9.5 * u + 1.2 * math.sin(u * math.pi * 2);
             dy += 2.2 * math.sin(flapPhase * math.pi * 2); // body bob/downstroke
@@ -337,7 +338,7 @@ class _AnimatedDoveState extends State<AnimatedDove>
             dy = from.dy * (1 - e) - 7 * math.sin(e * math.pi) * (1 - e);
             flip = 1; // approaching head-first, facing travel
             // Pitch up to brake, easing back level near touchdown.
-            rot = -0.34 * math.sin(math.min(1.0, t * 1.25) * math.pi * 0.72);
+            rot = -0.22 * math.sin(math.min(1.0, t * 1.25) * math.pi * 0.72);
             // Braking flaps: fewer, deeper beats as speed drops.
             flapPhase = 8.36 + 2.2 * Curves.easeOut.transform(t);
             dy += 1.6 * (1 - t) * math.sin(flapPhase * math.pi * 2);
@@ -431,7 +432,7 @@ Widget _doveFrame(double v, double size, Widget? perch, [double flapPhase = 0]) 
     Image.asset('assets/images/dove-frame-$a.png',
         height: size, fit: BoxFit.contain),
     Opacity(
-      opacity: frac,
+      opacity: ((frac - 0.72) / 0.28).clamp(0.0, 1.0),
       child: Image.asset('assets/images/dove-frame-$b.png',
           height: size, fit: BoxFit.contain),
     ),
