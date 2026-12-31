@@ -4491,25 +4491,49 @@ class _AddressPageState extends State<AddressPage> {
   Future<void> _locate() async {
     setState(() => locating = true);
     try {
+      if (!await Geolocator.isLocationServiceEnabled()) {
+        if (mounted) {
+          snack(context, 'خدمة الموقع مقفولة في تلفونك، فعّليها وحاولي تاني، أو حرّكي الخريطة بنفسك');
+        }
+        return;
+      }
       var perm = await Geolocator.checkPermission();
       if (perm == LocationPermission.denied) {
         perm = await Geolocator.requestPermission();
       }
-      if (perm == LocationPermission.denied ||
-          perm == LocationPermission.deniedForever) {
+      if (perm == LocationPermission.deniedForever) {
         if (mounted) {
-          snack(context, 'فعّلي إذن الموقع عشان نحدد مكانك على الخريطة، أو حرّكي الدبوس بنفسك');
+          snack(context, 'إذن الموقع مرفوض، فعّليه من إعدادات التطبيق أو حرّكي الخريطة بنفسك');
+        }
+        await Geolocator.openAppSettings();
+        return;
+      }
+      if (perm == LocationPermission.denied) {
+        if (mounted) {
+          snack(context, 'فعّلي إذن الموقع عشان نحدد مكانك على الخريطة، أو حرّكي الخريطة بنفسك');
         }
         return;
       }
-      final pos = await Geolocator.getCurrentPosition(
-          locationSettings:
-              const LocationSettings(accuracy: LocationAccuracy.high));
+      Position? pos;
+      try {
+        pos = await Geolocator.getCurrentPosition(
+            locationSettings: const LocationSettings(
+                accuracy: LocationAccuracy.high,
+                timeLimit: Duration(seconds: 15)));
+      } catch (_) {
+        pos = await Geolocator.getLastKnownPosition();
+      }
+      if (pos == null) {
+        if (mounted) snack(context, 'ما قدرنا نجيب موقعك هسي، حرّكي الخريطة لحد مكانك');
+        return;
+      }
       if (!mounted) return;
-      setState(() => pin = LatLng(pos.latitude, pos.longitude));
-      mapC.move(pin, 16);
+      pin = LatLng(pos.latitude, pos.longitude);
+      mapC.move(pin, 17);
+      setState(() {});
+      snack(context, 'لقينا موقعك، عدّلي الدبوس لو محتاج، واكتبي التفاصيل تحت');
     } catch (_) {
-      if (mounted) snack(context, 'ما قدرنا نجيب موقعك، حرّكي الدبوس على الخريطة');
+      if (mounted) snack(context, 'ما قدرنا نجيب موقعك، حرّكي الخريطة لحد مكانك');
     } finally {
       if (mounted) setState(() => locating = false);
     }
@@ -4518,72 +4542,108 @@ class _AddressPageState extends State<AddressPage> {
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(title: Text('عنوان التوصيل', style: head(24, plum))),
-        body: ListView(padding: const EdgeInsets.all(20), children: [
-          const Text(
-              'حددي مكانك بالدبوس على الخريطة، وبعدها اكتبي تفاصيل العنوان كاملة.',
-              style: TextStyle(color: muted, height: 1.6)),
-          const SizedBox(height: 14),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(22),
-            child: SizedBox(
-              height: 320,
-              child: FlutterMap(
-                mapController: mapC,
-                options: MapOptions(
-                  initialCenter: pin,
-                  initialZoom: 14,
-                  onTap: (_, point) => setState(() => pin = point),
-                ),
-                children: [
-                  TileLayer(
-                    urlTemplate:
-                        'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                    userAgentPackageName: 'com.jalal.gomriya',
-                  ),
-                  MarkerLayer(markers: [
-                    Marker(
-                      point: pin,
-                      width: 48,
-                      height: 48,
-                      child: const Icon(Icons.location_pin,
-                          color: Color(0xFFB3261E), size: 44),
+        body: Column(children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+            child: const Text(
+                'حرّكي الخريطة وكبّريها لحد ما الدبوس يكون في مكانك بالضبط، وبعدها اكتبي تفاصيل العنوان كاملة تحت.',
+                style: TextStyle(color: muted, height: 1.6)),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(22),
+              child: SizedBox(
+                height: 320,
+                child: Stack(children: [
+                  FlutterMap(
+                    mapController: mapC,
+                    options: MapOptions(
+                      initialCenter: pin,
+                      initialZoom: 14,
+                      minZoom: 4,
+                      maxZoom: 19,
+                      interactionOptions: const InteractionOptions(
+                          flags: InteractiveFlag.drag |
+                              InteractiveFlag.pinchZoom |
+                              InteractiveFlag.doubleTapZoom |
+                              InteractiveFlag.scrollWheelZoom),
+                      onPositionChanged: (camera, hasGesture) {
+                        if (hasGesture) pin = camera.center;
+                      },
                     ),
-                  ]),
-                ],
+                    children: [
+                      TileLayer(
+                        urlTemplate:
+                            'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+                        subdomains: const ['a', 'b', 'c'],
+                        userAgentPackageName: 'com.jalal.gomriya',
+                        maxNativeZoom: 19,
+                        tileProvider: NetworkTileProvider(headers: const {
+                          'User-Agent':
+                              'Gomriya/1.0 (com.jalal.gomriya) Flutter',
+                        }),
+                        evictErrorTileStrategy:
+                            EvictErrorTileStrategy.dispose,
+                      ),
+                      const SimpleAttributionWidget(
+                        source: Text('© OpenStreetMap contributors'),
+                      ),
+                    ],
+                  ),
+                  const IgnorePointer(
+                    child: Center(
+                      child: Padding(
+                        padding: EdgeInsets.only(bottom: 40),
+                        child: Icon(Icons.location_pin,
+                            color: Color(0xFFB3261E), size: 46),
+                      ),
+                    ),
+                  ),
+                ]),
               ),
             ),
           ),
-          const SizedBox(height: 12),
-          OutlinedButton.icon(
-            onPressed: locating ? null : _locate,
-            icon: const Icon(Icons.my_location_rounded),
-            label: Text(locating ? 'بنجيب موقعك...' : 'حددي موقعي الحالي'),
-            style: OutlinedButton.styleFrom(
-                minimumSize: const Size.fromHeight(52),
-                foregroundColor: plum,
-                side: const BorderSide(color: plum),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16))),
+          Expanded(
+            child: ListView(padding: const EdgeInsets.all(20), children: [
+              OutlinedButton.icon(
+                onPressed: locating ? null : _locate,
+                icon: locating
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.my_location_rounded),
+                label: Text(locating ? 'بنجيب موقعك...' : 'حددي موقعي الحالي'),
+                style: OutlinedButton.styleFrom(
+                    minimumSize: const Size.fromHeight(52),
+                    foregroundColor: plum,
+                    side: const BorderSide(color: plum),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16))),
+              ),
+              const SizedBox(height: 18),
+              _editField(cityC, 'المدينة', Icons.location_city_outlined),
+              _editField(addrC, 'الحي والشارع ورقم البيت وأقرب علامة',
+                  Icons.location_on_outlined),
+              const SizedBox(height: 8),
+              GradientButton('حفظ العنوان', icon: Icons.check_rounded,
+                  onTap: () async {
+                pin = mapC.camera.center;
+                store
+                  ..city = cityC.text.trim()
+                  ..address = addrC.text.trim()
+                  ..lat = pin.latitude
+                  ..lng = pin.longitude;
+                await store.save();
+                await store.syncProfile();
+                if (context.mounted) {
+                  snack(context, 'اتحفظ عنوانك وموقعك على الخريطة');
+                  Navigator.pop(context);
+                }
+              }),
+            ]),
           ),
-          const SizedBox(height: 18),
-          _editField(cityC, 'المدينة', Icons.location_city_outlined),
-          _editField(addrC, 'الحي والشارع ورقم البيت وأقرب علامة',
-              Icons.location_on_outlined),
-          const SizedBox(height: 8),
-          GradientButton('حفظ العنوان', icon: Icons.check_rounded,
-              onTap: () async {
-            store
-              ..city = cityC.text.trim()
-              ..address = addrC.text.trim()
-              ..lat = pin.latitude
-              ..lng = pin.longitude;
-            await store.save();
-            await store.syncProfile();
-            if (context.mounted) {
-              snack(context, 'اتحفظ عنوانك وموقعك على الخريطة');
-              Navigator.pop(context);
-            }
-          }),
         ]),
       );
 }

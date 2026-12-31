@@ -30,6 +30,8 @@
 	<string>نحتاج الكاميرا عشان تصوّري إشعار تحويل بنكك وتأكدي دفع طلبك في قُمرية.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>نحتاج الوصول لصورك عشان ترفعي إشعار تحويل بنكك وتأكدي دفع طلبك في قُمرية.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>بنستخدم موقعك عشان نحدد عنوان التوصيل على الخريطة، وتقدري تعدّلي الدبوس بنفسك.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
@@ -47,9 +49,7 @@
 					<string>$(PRODUCT_MODULE_NAME).SceneDelegate</string>
 					<key>UISceneStoryboardFile</key>
 					<string>Main</string>
-					<key>NSLocationWhenInUseUsageDescription</key>
-	<string>بنستخدم موقعك عشان نحدد عنوان التوصيل على الخريطة</string>
-</dict>
+	</dict>
 			</array>
 		</dict>
 	</dict>
