@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -12,6 +13,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'config.dart';
 import 'policies.dart';
 import 'resolver.dart';
+import 'bankak_ocr.dart';
 
 const plum = Color(0xFF5C2440);
 const terracotta = Color(0xFFB06242);
@@ -229,6 +231,47 @@ class _ShimmerState extends State<Shimmer>
   );
 }
 
+
+/// Animated gomriya dove: gentle bobbing, wing-flutter (scale/rotation)
+/// and an optional flight path. Transparent logo, no squares.
+class AnimatedDove extends StatefulWidget {
+  final double size;
+  final bool flying;
+  const AnimatedDove({super.key, this.size = 90, this.flying = false});
+  @override
+  State<AnimatedDove> createState() => _AnimatedDoveState();
+}
+
+class _AnimatedDoveState extends State<AnimatedDove>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+      vsync: this, duration: const Duration(milliseconds: 1600))
+    ..repeat(reverse: true);
+  @override
+  void dispose() { _c.dispose(); super.dispose(); }
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _c,
+    builder: (_, child) {
+      final t = Curves.easeInOut.transform(_c.value);
+      final flap = math.sin(_c.value * math.pi * 4);
+      return Transform.translate(
+        offset: Offset(widget.flying ? (t - 0.5) * 46 : 0, -8 * t),
+        child: Transform.rotate(
+          angle: -0.06 + 0.10 * t + 0.03 * flap,
+          child: Transform.scale(
+            scaleX: 1 + 0.05 * flap,
+            scaleY: 1 - 0.04 * flap,
+            child: child,
+          ),
+        ),
+      );
+    },
+    child: Image.asset('assets/images/logo-transparent.png',
+        height: widget.size, fit: BoxFit.contain),
+  );
+}
+
 Widget sectionTitle(String t, {String? sub, VoidCallback? onMore}) => Padding(
   padding: const EdgeInsets.fromLTRB(20, 24, 20, 12),
   child: Row(children: [
@@ -253,11 +296,14 @@ class ProductCard extends StatelessWidget {
   final double width;
   const ProductCard(this.p, {super.key, this.width = 158});
   @override
-  Widget build(BuildContext context) => Pressable(
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final w = constraints.maxWidth.isFinite ? constraints.maxWidth : width;
+      return Pressable(
     onTap: () => Navigator.push(context,
         MaterialPageRoute(builder: (_) => ProductPage(product: p))),
     child: Container(
-      width: width,
+      width: w,
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(22),
@@ -270,7 +316,7 @@ class ProductCard extends StatelessWidget {
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Stack(children: [
           Hero(tag: 'img-${p.id}',
-              child: productImage(p, height: width * 1.22, width: width)),
+              child: productImage(p, height: w * 1.05, width: w)),
           if (p.discountPct > 0)
             Positioned(top: 10, right: 10,
                 child: Container(
@@ -318,19 +364,21 @@ class ProductCard extends StatelessWidget {
               const Icon(Icons.star_rounded, size: 16, color: gold),
               Text(' ${p.rating} ', style: const TextStyle(
                   fontWeight: FontWeight.w800, fontSize: 13)),
-              Text('(${p.reviews})',
-                  style: const TextStyle(color: muted, fontSize: 12)),
-              if (p.tag.isNotEmpty) ...[
-                const Spacer(),
-                Text(p.tag, style: const TextStyle(
-                    color: terracotta, fontSize: 11, fontWeight: FontWeight.w800)),
-              ],
+              Flexible(child: Text('(${p.reviews})', maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: muted, fontSize: 12))),
+              if (p.tag.isNotEmpty)
+                Expanded(child: Text(p.tag, maxLines: 1,
+                    overflow: TextOverflow.ellipsis, textAlign: TextAlign.end,
+                    style: const TextStyle(
+                    color: terracotta, fontSize: 11, fontWeight: FontWeight.w800))),
             ]),
             const SizedBox(height: 6),
             Row(crossAxisAlignment: CrossAxisAlignment.baseline,
                 textBaseline: TextBaseline.alphabetic, children: [
-              Text('${fmt(p.priceSar)} ريالاً', style: const TextStyle(
-                  color: plum, fontWeight: FontWeight.w800, fontSize: 17)),
+              Flexible(child: Text('${fmt(p.priceSar)} ريالاً', maxLines: 1,
+                  overflow: TextOverflow.ellipsis, style: const TextStyle(
+                  color: plum, fontWeight: FontWeight.w800, fontSize: 17))),
               if (p.oldPriceSar != null) ...[
                 const SizedBox(width: 7),
                 Text('${fmt(p.oldPriceSar!)}', style: const TextStyle(
@@ -342,6 +390,8 @@ class ProductCard extends StatelessWidget {
         ),
       ]),
     ),
+      );
+    },
   );
 }
 
@@ -358,7 +408,7 @@ Widget emptyState(IconData icon, String title, String sub) => Center(
           padding: const EdgeInsets.all(26),
           decoration: const BoxDecoration(gradient: LinearGradient(
               colors: [soft, Color(0xFFF3DFD2)]), shape: BoxShape.circle),
-          child: Icon(icon, size: 52, color: plum),
+          child: const AnimatedDove(size: 76),
         ),
       ),
       const SizedBox(height: 18),
@@ -373,6 +423,8 @@ Widget emptyState(IconData icon, String title, String sub) => Center(
 class Store extends ChangeNotifier {
   SharedPreferences? _p;
   String name = '', email = '', phone = '';
+  String address = '', city = 'أم درمان';
+  Map<String, String> sizes = {'عباية': 'M', 'فستان': 'L', 'حذاء': '39'};
   bool loggedIn = false;
   int points = 0;
   List<Map<String, dynamic>> cart = [];
@@ -387,6 +439,10 @@ class Store extends ChangeNotifier {
     name = _p!.getString('name') ?? '';
     email = _p!.getString('email') ?? '';
     phone = _p!.getString('phone') ?? '';
+    address = _p!.getString('address') ?? '';
+    city = _p!.getString('city') ?? 'أم درمان';
+    final sz = _p!.getString('sizes');
+    if (sz != null) sizes = (jsonDecode(sz) as Map).cast<String, String>();
     loggedIn = _p!.getBool('loggedIn') ?? false;
     points = _p!.getInt('points') ?? 0;
     cart = _decode(_p!.getString('cart'));
@@ -402,6 +458,9 @@ class Store extends ChangeNotifier {
     await _p!.setString('name', name);
     await _p!.setString('email', email);
     await _p!.setString('phone', phone);
+    await _p!.setString('address', address);
+    await _p!.setString('city', city);
+    await _p!.setString('sizes', jsonEncode(sizes));
     await _p!.setBool('loggedIn', loggedIn);
     await _p!.setInt('points', points);
     await _p!.setString('cart', jsonEncode(cart));
@@ -412,9 +471,9 @@ class Store extends ChangeNotifier {
 
   double get cartSar =>
       cart.fold(0, (a, e) => a + (e['priceSar'] as num) * (e['qty'] as num));
-  double get shipSar => cart.isEmpty ? 0 : 24;
+  double get shipSar => cart.isEmpty ? 0 : (coupon == 'FREE300' && cartSar >= 300 ? 0 : 24);
   double get serviceSar => cartSar * servicePct;
-  double get discountSar => coupon == 'GMR15' ? cartSar * 0.15 : 0;
+  double get discountSar => coupon == 'GMR15' ? cartSar * 0.15 : coupon == 'BDAY20' ? cartSar * 0.20 : 0;
   double get totalSar => cartSar + shipSar + serviceSar - discountSar;
   int get totalSdg => (totalSar * rate).round();
 
@@ -433,6 +492,26 @@ class Store extends ChangeNotifier {
       });
     }
     save();
+  }
+
+  Future<void> syncProfile() async {
+    await save();
+    try {
+      final client = Supabase.instance.client;
+      final uid = client.auth.currentUser?.id;
+      if (uid == null) return;
+      final base = {
+        'id': uid, 'full_name': name, 'email': email,
+        'phone': phone, 'points': points,
+      };
+      try {
+        await client.from('profiles').upsert({
+          ...base, 'address': address, 'city': city, 'sizes': sizes,
+        });
+      } catch (_) {
+        await client.from('profiles').upsert(base);
+      }
+    } catch (_) {}
   }
 
   bool syncingOrders = false;
@@ -456,6 +535,7 @@ class Store extends ChangeNotifier {
           'status': m['status'] ?? 'بانتظار تأكيد الدفع',
           'paymentStatus': m['payment_status'] ?? 'pending',
           'stage': m['stage'] ?? 0,
+          'history': m['status_history'] ?? [],
           'date': m['created_at'],
         });
       }
@@ -475,7 +555,7 @@ class Store extends ChangeNotifier {
     }
   }
 
-  Future<Map<String, dynamic>> placeOrder(String? noticePath) async {
+  Future<Map<String, dynamic>> placeOrder(String? noticePath, [Map<String, dynamic>? ocr]) async {
     final order = <String, dynamic>{
       'no': 1043 + orders.length,
       'items': cart.map((e) => '${e['name']}، مقاس ${e['size']}').join(' و'),
@@ -503,7 +583,7 @@ class Store extends ChangeNotifier {
               .upload(path, File(noticePath));
           noticeUrl = path;
         }
-        final inserted = await client.from('orders').insert({
+        final payload = <String, dynamic>{
           'user_id': uid,
           'customer_name': name,
           'customer_phone': phone,
@@ -513,7 +593,21 @@ class Store extends ChangeNotifier {
           'status': order['status'],
           'payment_status': 'pending',
           'bankak_notice_url': noticeUrl,
-        }).select().single();
+          if (ocr != null) ...{
+            'bankak_amount': ocr['bankak_amount'],
+            'bankak_trx_id': ocr['bankak_trx_id'],
+            'bankak_date': ocr['bankak_date'],
+            'bankak_to_account': ocr['bankak_to_account'],
+            'bankak_to_name': ocr['bankak_to_name'],
+          },
+        };
+        Map<String, dynamic> inserted;
+        try {
+          inserted = await client.from('orders').insert(payload).select().single();
+        } catch (_) {
+          payload.removeWhere((k, _) => k.startsWith('bankak_') && k != 'bankak_notice_url');
+          inserted = await client.from('orders').insert(payload).select().single();
+        }
         order['remoteId'] = inserted['id'];
         if (inserted['order_no'] != null) order['no'] = inserted['order_no'];
         order['paymentStatus'] = 'pending';
@@ -783,10 +877,7 @@ class _SplashPageState extends State<SplashPage>
                 children: [
                   _rise(
                     _seg(0.02, 0.30),
-                    Image.asset(
-                      'assets/images/logo-transparent.png',
-                      height: 118,
-                    ),
+                    const AnimatedDove(size: 118, flying: true),
                   ),
                   _rise(
                     _seg(0.10, 0.38),
@@ -998,7 +1089,14 @@ class _AuthPageState extends State<AuthPage> {
     return Scaffold(
       body: Stack(children: [
         Positioned.fill(
-          child: Image.asset('assets/images/hero.webp', fit: BoxFit.cover),
+          child: Image.asset('assets/images/hero.webp', fit: BoxFit.cover,
+              alignment: const Alignment(0, -0.55)),
+        ),
+        Positioned.fill(
+          child: BackdropFilter(
+            filter: ui.ImageFilter.blur(sigmaX: 7, sigmaY: 7),
+            child: Container(color: const Color(0x595C2440)),
+          ),
         ),
         const Positioned.fill(
           child: DecoratedBox(
@@ -1006,7 +1104,7 @@ class _AuthPageState extends State<AuthPage> {
               gradient: LinearGradient(
                 begin: Alignment.topCenter, end: Alignment.bottomCenter,
                 stops: [0, 0.34, 0.62, 1],
-                colors: [Color(0x665C2440), Color(0x335C2440),
+                colors: [Color(0x805C2440), Color(0x665C2440),
                     Color(0xCCFBF6EF), cream],
               ),
             ),
@@ -1021,11 +1119,26 @@ class _AuthPageState extends State<AuthPage> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Center(
-                  child: Image.asset(
-                    'assets/images/logo-transparent.png',
-                    height: 110,
-                  ),
+                  child: const AnimatedDove(size: 84, flying: true),
                 ),
+                const SizedBox(height: 18),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(28),
+                  child: BackdropFilter(
+                    filter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+                    child: Container(
+                      padding: const EdgeInsets.fromLTRB(20, 22, 20, 14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xF2FBF6EF),
+                        borderRadius: BorderRadius.circular(28),
+                        border: Border.all(color: const Color(0x66C4964A)),
+                        boxShadow: const [BoxShadow(
+                            color: Color(0x335C2440), blurRadius: 28,
+                            offset: Offset(0, 12))],
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
                 Text(
                   register ? 'أهلاً بيك في قُمرية' : 'مرحباً بعودتك',
                   style: head(30, plum),
@@ -1037,7 +1150,7 @@ class _AuthPageState extends State<AuthPage> {
                   style: TextStyle(color: muted),
                   textAlign: TextAlign.center,
                 ),
-                const SizedBox(height: 22),
+                const SizedBox(height: 18),
                 // Segmented toggle
                 Container(
                   padding: const EdgeInsets.all(5),
@@ -1160,6 +1273,11 @@ class _AuthPageState extends State<AuthPage> {
                     style: const TextStyle(
                       color: plum,
                       fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -1299,7 +1417,7 @@ class CategoryPage extends StatelessWidget {
             padding: const EdgeInsets.all(18),
             gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
               crossAxisCount: 2, mainAxisSpacing: 16, crossAxisSpacing: 16,
-              childAspectRatio: 0.60,
+              childAspectRatio: 0.56,
             ),
             itemCount: products.length,
             itemBuilder: (_, i) => RiseIn(
@@ -1495,7 +1613,7 @@ class _HomePageState extends State<HomePage> {
             ),
             child: Column(children: [
               Row(children: [
-                Image.asset('assets/images/logo-transparent.png', height: 54),
+                const AnimatedDove(size: 54),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(
@@ -1570,7 +1688,7 @@ class _HomePageState extends State<HomePage> {
               ),
               child: Stack(children: [
                 Positioned(left: -26, top: -34,
-                    child: Container(width: 110, height: 110,
+                    child: Container(width: 110, height: 84,
                         decoration: const BoxDecoration(
                             color: Color(0x1FFFE1BE), shape: BoxShape.circle))),
                 Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -2310,10 +2428,12 @@ class _CartPageState extends State<CartPage> {
                         ),
                         onPressed: () {
                           final c = couponC.text.trim().toUpperCase();
-                          if (c == 'GMR15') {
+                          if (['GMR15', 'BDAY20', 'FREE300'].contains(c)) {
                             store.coupon = c;
                             store.save();
-                            snack(context, 'طُبّق خصم 15% على قطعتك');
+                            snack(context, c == 'FREE300'
+                                ? (store.cartSar >= 300 ? 'طُبّق الشحن المجاني' : 'الشحن المجاني لطلب فوق 300 ريال')
+                                : 'طُبّق خصم الكوبون على قطعتك');
                           } else {
                             snack(context, 'هذا الكوبون غير صالح');
                           }
@@ -2400,6 +2520,8 @@ class PaymentPage extends StatefulWidget {
 class _PaymentPageState extends State<PaymentPage> {
   String? notice;
   bool busy = false;
+  Map<String, dynamic>? ocr;
+  bool readingNotice = false;
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -2421,7 +2543,7 @@ class _PaymentPageState extends State<PaymentPage> {
                       decoration: const BoxDecoration(
                           color: Color(0x1FFFE1BE), shape: BoxShape.circle))),
               Positioned(left: 46, bottom: -56,
-                  child: Container(width: 110, height: 110,
+                  child: Container(width: 110, height: 84,
                       decoration: const BoxDecoration(
                           color: Color(0x14FFFFFF), shape: BoxShape.circle))),
               Padding(
@@ -2474,7 +2596,14 @@ class _PaymentPageState extends State<PaymentPage> {
               final f = await ImagePicker().pickImage(
                 source: ImageSource.gallery,
               );
-              if (f != null) setState(() => notice = f.path);
+              if (f != null) {
+                setState(() { notice = f.path; readingNotice = true; ocr = null; });
+                try {
+                  final r = await readBankakNotice(f.path);
+                  if (mounted) setState(() => ocr = r);
+                } catch (_) {}
+                if (mounted) setState(() => readingNotice = false);
+              }
             },
           ),
           if (notice != null) ...[
@@ -2482,6 +2611,42 @@ class _PaymentPageState extends State<PaymentPage> {
             ClipRRect(
               borderRadius: BorderRadius.circular(16),
               child: Image.file(File(notice!), height: 180, fit: BoxFit.cover),
+            ),
+          ],
+          if (readingNotice) ...[
+            const SizedBox(height: 14),
+            const Center(child: AnimatedDove(size: 72, flying: true)),
+            const Text('بنقرأ إشعار التحويل...',
+                textAlign: TextAlign.center, style: TextStyle(color: muted)),
+          ],
+          if (ocr != null) ...[
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Colors.white, borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: line)),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Text('قرينا من الإشعار', style: head(19, plum)),
+                const SizedBox(height: 8),
+                Text('المبلغ: ${ocr!['bankak_amount'] == null ? 'غير واضح' : '${fmt(ocr!['bankak_amount'] as num)} جنيه'}'),
+                Text('رقم العملية: ${'${ocr!['bankak_trx_id']}'.isEmpty ? 'غير واضح' : ocr!['bankak_trx_id']}'),
+                if ('${ocr!['bankak_to_name']}'.isNotEmpty)
+                  Text('المستفيد: ${ocr!['bankak_to_name']}'),
+                if (ocr!['bankak_amount'] != null &&
+                    ((ocr!['bankak_amount'] as num) - store.totalSdg).abs() > 1) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(color: const Color(0xFFFBE7E7),
+                        borderRadius: BorderRadius.circular(12)),
+                    child: Text(
+                      'انتبهي: مبلغ الإشعار مختلف عن المبلغ المستحق ${fmt(store.totalSdg)} جنيه. تأكدي قبل تأكيد الطلب.',
+                      style: const TextStyle(color: Color(0xFFB3261E),
+                          fontWeight: FontWeight.w700)),
+                  ),
+                ],
+              ]),
             ),
           ],
           const SizedBox(height: 18),
@@ -2494,7 +2659,7 @@ class _PaymentPageState extends State<PaymentPage> {
                       return;
                     }
                     setState(() => busy = true);
-                    final order = await store.placeOrder(notice);
+                    final order = await store.placeOrder(notice, ocr);
                     if (!context.mounted) return;
                     Navigator.pushReplacement(
                       context,
@@ -2557,12 +2722,34 @@ class _OrdersPageState extends State<OrdersPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) => store.syncOrders());
   }
   static const stages = [
-    ('تم تأكيد الطلب', 'استلمنا دفعك وبدأنا تجهيز طلبك'),
-    ('تم شراء القطع', 'قطعك في طريقها إلى مستودع الشحن'),
-    ('وصلت جدة', 'تم استلام الطرد ووزنه'),
-    ('في الطريق إلى السودان', 'بنعلمك عند وصول الشحنة'),
-    ('خرجت للتوصيل', 'المندوبة حتتواصل معاك قبل الوصول'),
+    ('تم تأكيد الدفع', 'استلمنا دفعك وبدأنا تجهيز طلبك'),
+    ('تم الشراء من شي إن', 'قطعك في طريقها إلى مستودع الشحن'),
+    ('وصل جدة', 'تم استلام الطرد ووزنه'),
+    ('غادر جدة', 'الشحنة في طريقها إلى السودان'),
+    ('وصل السودان', 'بنعلمك عند وصول الشحنة'),
+    ('في أم درمان', 'طلبك وصل مدينتك'),
+    ('خرج للتوصيل', 'المندوبة حتتواصل معاك قبل الوصول'),
+    ('تم التسليم', 'بالعافية عليك'),
   ];
+  List<Widget> _historyFor(Map<String, dynamic> o, int i) {
+    final hist = (o['history'] as List?) ?? [];
+    for (final h in hist) {
+      if (h is Map && h['stage'] == i + 1) {
+        final date = '${h['at'] ?? ''}';
+        final note = '${h['note'] ?? ''}';
+        return [
+          if (date.isNotEmpty)
+            Text(date.split('T').first,
+                style: const TextStyle(color: gold, fontSize: 12.5,
+                    fontWeight: FontWeight.w700)),
+          if (note.isNotEmpty)
+            Text(note, style: const TextStyle(color: muted, fontSize: 13)),
+        ];
+      }
+    }
+    return const [];
+  }
+
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
@@ -2653,13 +2840,13 @@ class _OrdersPageState extends State<OrdersPage> {
                                   width: 38, height: 38,
                                   alignment: Alignment.center,
                                   decoration: BoxDecoration(
-                                    gradient: i <= (o['stage'] as int)
+                                    gradient: i < (o['stage'] as int)
                                         ? goldGradient : null,
-                                    color: i <= (o['stage'] as int)
+                                    color: i < (o['stage'] as int)
                                         ? null : soft,
                                     shape: BoxShape.circle,
                                   ),
-                                  child: i <= (o['stage'] as int)
+                                  child: i < (o['stage'] as int)
                                       ? const Icon(Icons.check_rounded,
                                           color: Colors.white, size: 20)
                                       : Text('${i + 1}',
@@ -2674,7 +2861,7 @@ class _OrdersPageState extends State<OrdersPage> {
                                       margin: const EdgeInsets.symmetric(
                                           vertical: 4),
                                       decoration: BoxDecoration(
-                                        color: i < (o['stage'] as int)
+                                        color: i < (o['stage'] as int) - 1
                                             ? gold : line,
                                         borderRadius:
                                             BorderRadius.circular(99),
@@ -2695,11 +2882,12 @@ class _OrdersPageState extends State<OrdersPage> {
                                           style: TextStyle(
                                               fontWeight: FontWeight.w800,
                                               fontSize: 16,
-                                              color: i <= (o['stage'] as int)
+                                              color: i < (o['stage'] as int)
                                                   ? ink : muted)),
                                       Text(stages[i].$2,
                                           style: const TextStyle(
                                               color: muted)),
+                                      ..._historyFor(o, i),
                                     ],
                                   ),
                                 ),
@@ -2722,8 +2910,8 @@ class _OrdersPageState extends State<OrdersPage> {
                     ),
                     icon: const Icon(Icons.support_agent),
                     label: const Text('الدعم الفني'),
-                    onPressed: () =>
-                        snack(context, 'الدعم الفني يرد خلال ساعات العمل'),
+                    onPressed: () => Navigator.push(context,
+                        MaterialPageRoute(builder: (_) => const SupportPage())),
                   ),
                 ],
               ),
@@ -2809,21 +2997,21 @@ class AccountPage extends StatelessWidget {
                     Icons.badge_outlined,
                     'بياناتي',
                     '${store.name}، ${store.phone}',
-                    null,
+                    () => _editProfile(context),
                   ),
                   _tile(
                     context,
                     Icons.location_on_outlined,
                     'عناويني',
-                    'أم درمان، حي المهندسين',
-                    null,
+                    store.address.isEmpty ? 'أضيفي عنوان التوصيل' : '${store.city}، ${store.address}',
+                    () => _editAddress(context),
                   ),
                   _tile(
                     context,
                     Icons.straighten,
                     'مقاساتي',
-                    'عباية متوسط، فستان كبير، حذاء 39',
-                    null,
+                    'عباية ${store.sizes['عباية']}، فستان ${store.sizes['فستان']}، حذاء ${store.sizes['حذاء']}',
+                    () => _editSizes(context),
                   ),
                   _tile(
                     context,
@@ -2840,7 +3028,8 @@ class AccountPage extends StatelessWidget {
                     Icons.favorite_border,
                     'المفضلة',
                     '${store.favourites.length} قطعة محفوظة',
-                    null,
+                    () => Navigator.push(context,
+                        MaterialPageRoute(builder: (_) => const FavouritesPage())),
                   ),
                   _tile(
                     context,
@@ -2854,7 +3043,16 @@ class AccountPage extends StatelessWidget {
                     Icons.support_agent,
                     'الدعم الفني',
                     'رد خلال ساعات العمل',
-                    () => snack(context, 'الدعم الفني يرد خلال ساعات العمل'),
+                    () => Navigator.push(context,
+                        MaterialPageRoute(builder: (_) => const SupportPage())),
+                  ),
+                  _tile(
+                    context,
+                    Icons.notifications_outlined,
+                    'إشعاراتي',
+                    'آخر تحديثات طلباتك',
+                    () => Navigator.push(context,
+                        MaterialPageRoute(builder: (_) => const NotificationsPage())),
                   ),
                   const SizedBox(height: 10),
                   Align(
@@ -3149,6 +3347,205 @@ class _ChangePasswordSheetState extends State<ChangePasswordSheet> {
   }
 }
 
+
+Future<void> _editSheet(BuildContext context, String title,
+    List<Widget> fields, VoidCallback onSave) async {
+  await showModalBottomSheet<void>(
+    context: context, isScrollControlled: true, backgroundColor: cream,
+    shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28))),
+    builder: (ctx) => Padding(
+      padding: EdgeInsets.fromLTRB(22, 22, 22,
+          MediaQuery.of(ctx).viewInsets.bottom + 26),
+      child: Column(mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          const AnimatedDove(size: 44),
+          const SizedBox(width: 10),
+          Text(title, style: head(24, plum)),
+        ]),
+        const SizedBox(height: 18),
+        ...fields,
+        const SizedBox(height: 20),
+        GradientButton('حفظ', icon: Icons.check_rounded, onTap: () async {
+          onSave();
+          await store.syncProfile();
+          if (ctx.mounted) Navigator.pop(ctx);
+          if (context.mounted) snack(context, 'اتحفظت بياناتك');
+        }),
+      ]),
+    ),
+  );
+}
+
+Widget _editField(TextEditingController c, String label, IconData icon) =>
+    Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: TextField(controller: c,
+          decoration: InputDecoration(labelText: label,
+              prefixIcon: Icon(icon, color: plum))),
+    );
+
+Future<void> _editProfile(BuildContext context) async {
+  final n = TextEditingController(text: store.name);
+  final ph = TextEditingController(text: store.phone);
+  await _editSheet(context, 'بياناتي', [
+    _editField(n, 'الاسم الكامل', Icons.person_outline),
+    _editField(ph, 'رقم التلفون', Icons.phone_outlined),
+  ], () { store.name = n.text.trim(); store.phone = ph.text.trim(); });
+}
+
+Future<void> _editAddress(BuildContext context) async {
+  final c = TextEditingController(text: store.city);
+  final a = TextEditingController(text: store.address);
+  await _editSheet(context, 'عنوان التوصيل', [
+    _editField(c, 'المدينة', Icons.location_city_outlined),
+    _editField(a, 'الحي والشارع وأقرب علامة', Icons.location_on_outlined),
+  ], () { store.city = c.text.trim(); store.address = a.text.trim(); });
+}
+
+Future<void> _editSizes(BuildContext context) async {
+  final ab = TextEditingController(text: store.sizes['عباية']);
+  final dr = TextEditingController(text: store.sizes['فستان']);
+  final sh = TextEditingController(text: store.sizes['حذاء']);
+  await _editSheet(context, 'مقاساتي', [
+    _editField(ab, 'مقاس العباية (S/M/L/XL)', Icons.straighten),
+    _editField(dr, 'مقاس الفستان (S/M/L/XL)', Icons.straighten),
+    _editField(sh, 'مقاس الحذاء', Icons.straighten),
+  ], () {
+    store.sizes = {'عباية': ab.text.trim(), 'فستان': dr.text.trim(),
+        'حذاء': sh.text.trim()};
+  });
+}
+
+class FavouritesPage extends StatelessWidget {
+  const FavouritesPage({super.key});
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: store,
+    builder: (_, _) {
+      final items = catalogue.where((p) => store.favourites.contains(p.id)).toList();
+      return Scaffold(
+        appBar: AppBar(title: Text('المفضلة', style: head(26, plum))),
+        body: items.isEmpty
+            ? emptyState(Icons.favorite_border, 'لا قطع محفوظة بعد',
+                'اضغطي القلب على أي قطعة عجبتك وحتلقيها هنا')
+            : GridView.builder(
+                padding: const EdgeInsets.all(18),
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 2, mainAxisSpacing: 16,
+                  crossAxisSpacing: 16, childAspectRatio: 0.56),
+                itemCount: items.length,
+                itemBuilder: (_, i) => ProductCard(items[i],
+                    width: double.infinity),
+              ),
+      );
+    },
+  );
+}
+
+class NotificationsPage extends StatefulWidget {
+  const NotificationsPage({super.key});
+  @override
+  State<NotificationsPage> createState() => _NotificationsPageState();
+}
+
+class _NotificationsPageState extends State<NotificationsPage> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => store.syncOrders());
+  }
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: store,
+    builder: (_, _) => Scaffold(
+      appBar: AppBar(title: Text('إشعاراتي', style: head(26, plum))),
+      body: store.orders.isEmpty
+          ? emptyState(Icons.notifications_outlined, 'لا إشعارات بعد',
+              'تحديثات طلباتك حتظهر هنا أول بأول')
+          : ListView(padding: const EdgeInsets.all(20), children: [
+              for (final o in store.orders)
+                Card(
+                  color: Colors.white, elevation: 0,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(18),
+                      side: const BorderSide(color: line)),
+                  child: ListTile(
+                    leading: const AnimatedDove(size: 42),
+                    title: Text('طلب رقم ${o['no']}',
+                        style: const TextStyle(fontWeight: FontWeight.w800)),
+                    subtitle: Text('${o['status']}'),
+                  ),
+                ),
+            ]),
+    ),
+  );
+}
+
+class SupportPage extends StatefulWidget {
+  const SupportPage({super.key});
+  @override
+  State<SupportPage> createState() => _SupportPageState();
+}
+
+class _SupportPageState extends State<SupportPage> {
+  final msgC = TextEditingController();
+  bool sending = false;
+  Future<void> send() async {
+    if (msgC.text.trim().length < 3) {
+      snack(context, 'اكتبي رسالتك أولاً');
+      return;
+    }
+    setState(() => sending = true);
+    try {
+      final client = Supabase.instance.client;
+      await client.from('support_messages').insert({
+        'user_id': client.auth.currentUser?.id,
+        'customer_name': store.name, 'customer_email': store.email,
+        'customer_phone': store.phone, 'message': msgC.text.trim(),
+      });
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() => sending = false);
+    msgC.clear();
+    snack(context, 'وصلت رسالتك، الدعم الفني حيرد عليك خلال ساعات العمل');
+  }
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: Text('الدعم الفني', style: head(26, plum))),
+    body: ListView(padding: const EdgeInsets.all(20), children: [
+      const Center(child: AnimatedDove(size: 96, flying: true)),
+      const SizedBox(height: 10),
+      Text('كيف نقدر نساعدك؟', style: head(24, plum),
+          textAlign: TextAlign.center),
+      const SizedBox(height: 18),
+      for (final q in const [
+        ('كم بتاخد الشحنة؟', 'غالباً من 20 إلى 30 يوم من تأكيد الدفع، وبتتابعي كل مرحلة من صفحة طلباتي.'),
+        ('كيف أدفع؟', 'ببنكك من داخل التطبيق، وترفعي إشعار التحويل، وبنأكد الدفع بعد مراجعته.'),
+        ('غلطت في المقاس؟', 'تواصلي معانا قبل ما نشتري القطعة ونعدّله ليك.'),
+      ])
+        Card(color: Colors.white, elevation: 0,
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+              side: const BorderSide(color: line)),
+          child: ExpansionTile(title: Text(q.$1,
+              style: const TextStyle(fontWeight: FontWeight.w800)),
+              children: [Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                  child: Text(q.$2, style: const TextStyle(color: muted, height: 1.6)))]),
+        ),
+      const SizedBox(height: 18),
+      TextField(controller: msgC, maxLines: 4,
+          decoration: const InputDecoration(
+              labelText: 'رسالتك للدعم الفني',
+              alignLabelWithHint: true)),
+      const SizedBox(height: 16),
+      GradientButton('إرسال الرسالة', icon: Icons.send_rounded,
+          busy: sending, onTap: send),
+    ]),
+  );
+}
+
 class CouponsPage extends StatelessWidget {
   const CouponsPage({super.key});
   @override
@@ -3160,14 +3557,14 @@ class CouponsPage extends StatelessWidget {
         'خصم 20% على الفساتين',
         'ينتهي بعد 12 يوماً',
         'BDAY20',
-        false,
+        true,
       ),
       (
         'شحن علينا',
         'شحن مجاني لطلب فوق 300 ريال',
         'ينتهي بعد 20 يوماً',
         'FREE300',
-        false,
+        true,
       ),
     ];
     return Scaffold(
@@ -3183,7 +3580,13 @@ class CouponsPage extends StatelessWidget {
           for (final (idx, c) in coupons.indexed)
             RiseIn(
               index: idx,
-              child: Container(
+              child: Pressable(
+                onTap: () {
+                  store.coupon = c.$4;
+                  store.save();
+                  snack(context, 'طُبّق كوبون ${c.$4}، يظهر في سلتك');
+                },
+                child: Container(
                 margin: const EdgeInsets.only(bottom: 16),
                 decoration: BoxDecoration(
                   gradient: c.$5 ? plumGradient : null,
@@ -3260,7 +3663,7 @@ class CouponsPage extends StatelessWidget {
                                     color: c.$5
                                         ? const Color(0xFFF3D9E4) : muted)),
                             const Spacer(),
-                            Text(c.$5 ? 'جاهز للاستخدام' : 'يُفعّل قريباً',
+                            Text(c.$5 ? 'اضغطي للتطبيق' : 'يُفعّل قريباً',
                                 style: TextStyle(
                                     fontWeight: FontWeight.w800,
                                     color: c.$5
@@ -3270,6 +3673,7 @@ class CouponsPage extends StatelessWidget {
                         ]),
                   ),
                 ]),
+                ),
               ),
             ),
           Card(
