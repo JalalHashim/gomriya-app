@@ -177,26 +177,69 @@ const _extractJs = r'''
     image = best;
   }
   if (image.startsWith('//')) image = 'https:' + image;
-  let price = meta('product:price:amount') ||
-    (ld.offers && (ld.offers.price || (Array.isArray(ld.offers) && ld.offers[0] && ld.offers[0].price))) ||
-    pick(/"salePrice"\s*:\s*\{[^}]*"amount"\s*:\s*"?([\d.]+)/) ||
-    pick(/"retail_price"\s*:\s*\{[^}]*"amount"\s*:\s*"?([\d.]+)/) ||
-    pick(/"price"\s*:\s*"?([\d]+\.[\d]{2})"?/);
-  if (!price || !(parseFloat(price) > 0)) {
-    // Visible price selectors / SAR text near the top of the product page.
+  // Current SALE price first (after discount), retail/original second.
+  // meta product:price:amount is often the pre-discount price — last resort.
+  const amt = (v) => {
+    if (v == null) return 0;
+    if (typeof v === 'object') v = v.amount ?? v.value ?? v.price;
+    const n = parseFloat(String(v).replace(/,/g, ''));
+    return isFinite(n) && n > 0 ? n : 0;
+  };
+  let sale = 0, retail = 0;
+  const scanPrices = (node, depth) => {
+    if (!node || depth > 9) return;
+    if (Array.isArray(node)) { node.forEach((n) => scanPrices(n, depth + 1)); return; }
+    if (typeof node === 'object') {
+      const nid = String(node.goods_id || node.goodsId || '');
+      if (nid && gidEarly && nid !== gidEarly) return;
+      if (!sale) sale = amt(node.salePrice) || amt(node.sale_price) ||
+        amt(node.discountPrice) || amt(node.currentPrice);
+      if (!retail) retail = amt(node.retailPrice) || amt(node.retail_price) ||
+        amt(node.originalPrice) || amt(node.marketPrice);
+      Object.values(node).forEach((v) => {
+        if (v && typeof v === 'object') scanPrices(v, depth + 1);
+      });
+    }
+  };
+  const gidEarly = ((location.href.match(/product-p-(\d+)/) ||
+    location.href.match(/-p-(\d{6,})(?:-cat-|\.html)/) || [])[1] || '');
+  try { scanPrices(window.gbProductDetail, 0); } catch (_) {}
+  try { scanPrices(window.productIntroData, 0); } catch (_) {}
+  if (!sale) sale = amt(pick(/"salePrice"\s*:\s*\{[^}]*"amount"\s*:\s*"?([\d.]+)/)) ||
+    amt(pick(/"sale_price"\s*:\s*\{[^}]*"amount"\s*:\s*"?([\d.]+)/));
+  if (!retail) retail = amt(pick(/"retailPrice"\s*:\s*\{[^}]*"amount"\s*:\s*"?([\d.]+)/)) ||
+    amt(pick(/"retail_price"\s*:\s*\{[^}]*"amount"\s*:\s*"?([\d.]+)/));
+  let price = sale || amt(ld.offers &&
+    (ld.offers.price || (Array.isArray(ld.offers) && ld.offers[0] && ld.offers[0].price)));
+  if (!price) {
+    // Visible price: skip struck-through / old-price elements.
     const sels = '[class*="price"],[class*="Price"],[data-price]';
     for (const e of document.querySelectorAll(sels)) {
       const r = e.getBoundingClientRect();
       if (r.top > 1600) continue;
-      const m = (e.textContent || '').replace(/,/g, '').match(/(\d+(?:\.\d{1,2})?)/);
-      if (m && parseFloat(m[1]) > 0) { price = m[1]; break; }
+      const cls = String(e.className || '');
+      const deco = getComputedStyle(e).textDecorationLine || '';
+      if (/old|origin|retail|before|del|strike/i.test(cls) ||
+          deco.includes('line-through')) {
+        if (!retail) {
+          const m0 = (e.textContent || '').replace(/,/g, '')
+            .match(/(\d+(?:\.\d{1,2})?)/);
+          if (m0) retail = amt(m0[1]);
+        }
+        continue;
+      }
+      const m = (e.textContent || '').replace(/,/g, '')
+        .match(/(\d+(?:\.\d{1,2})?)/);
+      if (m && parseFloat(m[1]) > 0) { price = parseFloat(m[1]); break; }
     }
   }
-  if (!price || !(parseFloat(price) > 0)) {
+  if (!price) price = amt(meta('product:price:amount'));
+  if (!price) {
     const m = (document.body ? document.body.innerText.slice(0, 6000) : '')
       .replace(/,/g, '').match(/(?:SAR|ر\.س|ريال)\s*([\d]+(?:\.\d{1,2})?)|([\d]+(?:\.\d{1,2})?)\s*(?:SAR|ر\.س|ريال)/);
-    if (m) price = m[1] || m[2];
+    if (m) price = amt(m[1] || m[2]);
   }
+  if (retail && price && retail <= price) retail = 0;
   const sizeSet = new Set();
   const sizeRe = /"attr_value_name"\s*:\s*"(XS|S|M|L|XL|2XL|3XL|4XL|5XL)"/g;
   let sm; while ((sm = sizeRe.exec(html)) !== null) sizeSet.add(sm[1]);
@@ -355,7 +398,7 @@ const _extractJs = r'''
   const challenge = /risk\/challenge|captcha_type/.test(url) ||
     (/slide to verify|verify you are human|are you a robot|verification failed/i.test(bodyText) && !title);
   return JSON.stringify({
-    title: title, image: image, priceSar: parseFloat(price) || 0,
+    title: title, image: image, priceSar: price || 0, oldPriceSar: retail || 0,
     sizes: Array.from(sizeSet), colors: colorOptions.map((c) => c.name), colorOptions: colorOptions,
     goodsId: gid, url: url, canonical: canonical, challenge: challenge, images: imgSet.slice(0, 12),
     candidates: cand.slice(0, 20)

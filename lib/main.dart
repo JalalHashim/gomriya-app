@@ -2207,6 +2207,9 @@ class _HomePageState extends State<HomePage> {
             : 'الألوان المتاحة: ${colors.join('، ')}',
         '${d['image']}',
         (d['priceSar'] as num),
+        oldPriceSar: ((d['oldPriceSar'] as num?) ?? 0) > (d['priceSar'] as num)
+            ? d['oldPriceSar'] as num
+            : null,
         sizes: sizes.isEmpty ? const ['S', 'M', 'L', 'XL', '2XL'] : sizes,
         colors: colors,
         colorOptions: colorOptions,
@@ -3028,6 +3031,19 @@ class _ProductPageState extends State<ProductPage> {
                             style: const TextStyle(
                                 fontSize: 17, color: muted,
                                 decoration: TextDecoration.lineThrough)),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                              color: const Color(0xFFB3261E),
+                              borderRadius: BorderRadius.circular(99)),
+                          child: Text('خصم ${p.discountPct}%',
+                              style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w800)),
+                        ),
                       ],
                     ]),
                     const SizedBox(height: 8),
