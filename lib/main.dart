@@ -633,7 +633,7 @@ class Store extends ChangeNotifier {
       cart.fold(0, (a, e) => a + (e['priceSar'] as num) * (e['qty'] as num));
   double get shipSar => cart.isEmpty ? 0 : (coupon == 'FREE300' && cartSar >= 300 ? 0 : 24);
   double get serviceSar => cartSar * servicePct;
-  double get discountSar => coupon == 'GMR15' ? cartSar * 0.15 : coupon == 'BDAY20' ? cartSar * 0.20 : 0;
+  double get discountSar => coupon == 'GMR15' ? cartSar * 0.15 : coupon == 'BDAY20' ? cartSar * 0.20 : coupon == 'PTS10' ? cartSar * 0.10 : 0;
   double get totalSar => cartSar + shipSar + serviceSar - discountSar;
   int get totalSdg => (totalSar * rate).round();
 
@@ -718,6 +718,118 @@ class Store extends ChangeNotifier {
     }
   }
 
+  static const couponDefs = {
+    'GMR15': ('أهلاً بيك', 15),
+    'BDAY20': ('عيد ميلادك', 20),
+    'FREE300': ('شحن علينا', 0),
+    'PTS10': ('نقاطك', 10),
+  };
+
+  /// Seed the customer's coupons in DB once, return her coupon rows.
+  Future<List<Map<String, dynamic>>> fetchCoupons() async {
+    try {
+      final client = Supabase.instance.client;
+      final uid = client.auth.currentUser?.id;
+      if (uid == null) return [];
+      var rows = await client.from('coupons').select().eq('user_id', uid);
+      if ((rows as List).isEmpty) {
+        await client.from('coupons').insert([
+          for (final e in couponDefs.entries)
+            if (e.key != 'PTS10')
+              {
+                'user_id': uid,
+                'code': e.key,
+                'title': e.value.$1,
+                'percent': e.value.$2,
+                'expires_at': DateTime.now()
+                    .add(const Duration(days: 30))
+                    .toIso8601String(),
+              }
+        ]);
+        rows = await client.from('coupons').select().eq('user_id', uid);
+      }
+      return (rows as List).cast<Map<String, dynamic>>();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  /// Validate against DB: exists for this customer, unused, unexpired.
+  Future<String?> validateCoupon(String code) async {
+    if (!couponDefs.containsKey(code)) return 'هذا الكوبون غير صالح';
+    try {
+      final client = Supabase.instance.client;
+      final uid = client.auth.currentUser?.id;
+      if (uid == null) return null; // guest test flow: local only
+      await fetchCoupons();
+      final row = await client
+          .from('coupons')
+          .select()
+          .eq('user_id', uid)
+          .eq('code', code)
+          .maybeSingle();
+      if (row == null) return 'هذا الكوبون غير موجود في حسابك';
+      if (row['used'] == true) return 'هذا الكوبون استُعمل من قبل';
+      final exp = DateTime.tryParse('${row['expires_at'] ?? ''}');
+      if (exp != null && exp.isBefore(DateTime.now())) {
+        return 'هذا الكوبون انتهت صلاحيته';
+      }
+      return null;
+    } catch (_) {
+      return null; // offline: don't block, consumption retries at order
+    }
+  }
+
+  Future<void> _consumeCoupon(String? code) async {
+    if (code == null) return;
+    try {
+      final client = Supabase.instance.client;
+      final uid = client.auth.currentUser?.id;
+      if (uid == null) return;
+      await client
+          .from('coupons')
+          .update({'used': true})
+          .eq('user_id', uid)
+          .eq('code', code);
+    } catch (_) {}
+  }
+
+  /// Points: earn 1 per 2 SAR of order total, recorded in ledger.
+  Future<void> _recordPoints(int delta, String reason) async {
+    try {
+      final client = Supabase.instance.client;
+      final uid = client.auth.currentUser?.id;
+      if (uid == null) return;
+      await client.from('profiles').update({'points': points}).eq('id', uid);
+      await client.from('points_ledger').insert(
+          {'user_id': uid, 'delta': delta, 'reason': reason, 'balance': points});
+    } catch (_) {}
+  }
+
+  /// Redeem 100 points -> PTS10 coupon in DB.
+  Future<String?> redeemPoints() async {
+    if (points < 100) return 'نقاطك أقل من 100، كمّلي طلباتك وارجعي';
+    points -= 100;
+    await save();
+    try {
+      final client = Supabase.instance.client;
+      final uid = client.auth.currentUser?.id;
+      if (uid != null) {
+        await client.from('coupons').insert({
+          'user_id': uid,
+          'code': 'PTS10',
+          'title': 'نقاطك',
+          'percent': 10,
+          'expires_at':
+              DateTime.now().add(const Duration(days: 30)).toIso8601String(),
+        });
+      }
+    } catch (_) {}
+    await _recordPoints(-100, 'استبدال 100 نقطة بكوبون PTS10');
+    notifyListeners();
+    return null;
+  }
+
   Future<Map<String, dynamic>> placeOrder(String? noticePath, [Map<String, dynamic>? ocr]) async {
     final order = <String, dynamic>{
       'no': 1043 + orders.length,
@@ -732,7 +844,11 @@ class Store extends ChangeNotifier {
       'date': DateTime.now().toIso8601String(),
     };
     orders.insert(0, order);
-    points += (totalSar / 2).round();
+    final usedCoupon = coupon;
+    final earned = (totalSar / 2).round();
+    points += earned;
+    order['coupon'] = usedCoupon;
+    order['pointsEarned'] = earned;
     cart = [];
     coupon = null;
     await save();
@@ -757,6 +873,7 @@ class Store extends ChangeNotifier {
           'delivery_address': '$city، $address${lat != null ? ' (https://maps.google.com/?q=$lat,$lng)' : ''}',
           'items': order['items'],
           'total_sdg': order['totalSdg'],
+          'coupon_code': usedCoupon,
           'status': order['status'],
           'payment_status': 'pending',
           'bankak_notice_url': noticeUrl,
@@ -778,6 +895,8 @@ class Store extends ChangeNotifier {
         order['remoteId'] = inserted['id'];
         if (inserted['order_no'] != null) order['no'] = inserted['order_no'];
         order['paymentStatus'] = 'pending';
+        await _consumeCoupon(usedCoupon);
+        await _recordPoints(earned, 'طلب رقم ${order['no']}');
         await save();
       }
     } catch (_) {}
@@ -2961,16 +3080,18 @@ class _CartPageState extends State<CartPage> {
                         style: FilledButton.styleFrom(
                           backgroundColor: terracotta,
                         ),
-                        onPressed: () {
+                        onPressed: () async {
                           final c = couponC.text.trim().toUpperCase();
-                          if (['GMR15', 'BDAY20', 'FREE300'].contains(c)) {
+                          final err = await store.validateCoupon(c);
+                          if (!context.mounted) return;
+                          if (err == null) {
                             store.coupon = c;
                             store.save();
                             snack(context, c == 'FREE300'
                                 ? (store.cartSar >= 300 ? 'طُبّق الشحن المجاني' : 'الشحن المجاني لطلب فوق 300 ريال')
                                 : 'طُبّق خصم الكوبون على قطعتك');
                           } else {
-                            snack(context, 'هذا الكوبون غير صالح');
+                            snack(context, err);
                           }
                         },
                         child: const Text('تطبيق'),
@@ -4218,8 +4339,26 @@ class _SupportPageState extends State<SupportPage> {
   );
 }
 
-class CouponsPage extends StatelessWidget {
+class CouponsPage extends StatefulWidget {
   const CouponsPage({super.key});
+  @override
+  State<CouponsPage> createState() => _CouponsPageState();
+}
+
+class _CouponsPageState extends State<CouponsPage> {
+  Set<String> usedCodes = {};
+  @override
+  void initState() {
+    super.initState();
+    store.fetchCoupons().then((rows) {
+      if (mounted) {
+        setState(() => usedCodes = {
+              for (final r in rows)
+                if (r['used'] == true) '${r['code']}'
+            });
+      }
+    });
+  }
   @override
   Widget build(BuildContext context) {
     final coupons = [
@@ -4253,7 +4392,14 @@ class CouponsPage extends StatelessWidget {
             RiseIn(
               index: idx,
               child: Pressable(
-                onTap: () {
+                onTap: () async {
+                  if (usedCodes.contains(c.$4)) {
+                    snack(context, 'هذا الكوبون استُعمل من قبل');
+                    return;
+                  }
+                  final err = await store.validateCoupon(c.$4);
+                  if (!context.mounted) return;
+                  if (err != null) { snack(context, err); return; }
                   store.coupon = c.$4;
                   store.save();
                   snack(context, 'طُبّق كوبون ${c.$4}، يظهر في سلتك');
@@ -4358,7 +4504,19 @@ class CouponsPage extends StatelessWidget {
               leading: const Icon(Icons.stars, color: gold),
               title: Text('نقاطك بتزيد مع كل طلب', style: head(19, plum)),
               subtitle: Text(
-                'عندك ${fmt(store.points)} نقطة، وكل 100 نقطة تتحول لكوبون خصم جديد',
+                'عندك ${fmt(store.points)} نقطة، وكل 100 نقطة تتحول لكوبون خصم 10%',
+              ),
+              trailing: FilledButton(
+                style: FilledButton.styleFrom(backgroundColor: plum),
+                onPressed: () async {
+                  final err = await store.redeemPoints();
+                  if (!context.mounted) return;
+                  setState(() {});
+                  snack(context,
+                      err ?? 'تم الاستبدال، كوبون PTS10 جاهز في سلتك');
+                  if (err == null) store.coupon = 'PTS10';
+                },
+                child: const Text('استبدلي'),
               ),
             ),
           ),
