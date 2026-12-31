@@ -1971,7 +1971,7 @@ class CategoryPage extends StatelessWidget {
     appBar: AppBar(title: Text(title, style: head(25, plum))),
     body: products.isEmpty
         ? emptyState(Icons.search_off_rounded, 'ما لقينا قطع مطابقة',
-            'جرّبي كلمة تانية، أو الصقي رابط القطعة أو Item ID أو الكود في الرئيسية')
+            'جرّبي كلمة تانية، أو الصقي رابط القطعة أو Item ID في الرئيسية')
         : GridView.builder(
             padding: const EdgeInsets.all(18),
             gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
@@ -2143,7 +2143,7 @@ class _HomePageState extends State<HomePage> {
   Future<void> openCode() async {
     final t = codeC.text.trim();
     if (t.length < 5 || sheinUrlFor(t) == null) {
-      snack(context, 'الصقي رابط القطعة أو Item ID أو كودها');
+      snack(context, 'الصقي رابط القطعة أو Item ID');
       return;
     }
     await fetchInput(t);
@@ -2184,7 +2184,7 @@ class _HomePageState extends State<HomePage> {
     } catch (_) {
       if (mounted) {
         snack(context,
-            'ما قدرنا نجيب القطعة، تأكدي من الرابط أو الكود وحاولي مرة أخرى');
+            'ما قدرنا نجيب القطعة، تأكدي من الرابط أو Item ID وحاولي مرة أخرى');
       }
     } finally {
       if (mounted) setState(() => busy = false);
@@ -2384,7 +2384,7 @@ class _HomePageState extends State<HomePage> {
                         children: [
                           Text('عندك كود قطعة من شي إن؟',
                               style: head(20, Colors.white)),
-                          const Text('الصقي رابط القطعة أو Item ID أو الكود ونشوفها ليك بسعرها النهائي',
+                          const Text('الصقي رابط القطعة أو Item ID ونشوفها ليك بسعرها النهائي',
                               style: TextStyle(
                                   color: Color(0xFFF3D9E4), fontSize: 13)),
                         ])),
@@ -2395,7 +2395,7 @@ class _HomePageState extends State<HomePage> {
                       child: TextField(
                         controller: codeC,
                         decoration: const InputDecoration(
-                          hintText: 'الصقي رابط القطعة أو Item ID أو الكود',
+                          hintText: 'الصقي رابط القطعة أو Item ID',
                           prefixIcon: Icon(Icons.content_paste_rounded,
                               color: plum),
                         ),
