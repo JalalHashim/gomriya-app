@@ -46,6 +46,22 @@ String? goodsIdOf(String s) =>
     RegExp(r'[?&]goods_id=(\d+)').firstMatch(s)?.group(1) ??
     RegExp(r'goods_id["\x27:\s]+(\d{6,})').firstMatch(s)?.group(1);
 
+/// Generic SHEIN homepage/landing data must never be shown as a product
+/// (seen live: title "SHEIN | Women's Fashion Online Shopping...", the S
+/// logo as image, a promo price).
+bool isProductData(String title, String image) {
+  final t = title.toLowerCase();
+  if (t.isEmpty) return false;
+  if (t.contains("women's fashion online") ||
+      t.contains('shop seasonal') ||
+      t.contains('best selling dresses') ||
+      t == 'shein' ||
+      t.startsWith('shein |')) return false;
+  final img = image.toLowerCase();
+  if (img.contains('logo') || img.contains('favicon')) return false;
+  return true;
+}
+
 bool _isChallengeUrl(String? url) =>
     url != null &&
     (url.contains('risk/challenge') ||
@@ -83,13 +99,19 @@ const _extractJs = r'''
   const url = location.href;
   const gid = (url.match(/product-p-(\d+)/) || url.match(/[?&]goods_id=(\d+)/) ||
     html.match(/goods_id["':\s]+(\d{6,})/) || [])[1] || '';
+  const cand = [];
+  document.querySelectorAll('a[href]').forEach((a) => {
+    const h = a.getAttribute('href') || '';
+    const m = h.match(/product-p-(\d+)/) || h.match(/[?&]goods_id=(\d+)/);
+    if (m && !cand.includes(m[1])) cand.push(m[1]);
+  });
   const bodyText = document.body ? document.body.innerText.slice(0, 4000) : '';
   const challenge = /risk\/challenge|captcha_type/.test(url) ||
     (/slide to verify|verify you are human|are you a robot|verification failed/i.test(bodyText) && !meta('og:title'));
   return JSON.stringify({
     title: title, image: image, priceSar: parseFloat(price) || 0,
     sizes: Array.from(sizeSet), colors: Array.from(colorSet),
-    goodsId: gid, url: url, challenge: challenge
+    goodsId: gid, url: url, challenge: challenge, candidates: cand.slice(0, 10)
   });
 })()
 ''';
@@ -300,8 +322,33 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
     final title = '${d['title'] ?? ''}'.trim();
     final image = '${d['image'] ?? ''}'.trim();
     final price = (d['priceSar'] as num?)?.toDouble() ?? 0;
-    if (title.isNotEmpty && image.startsWith('http') && price > 0) {
+    final pageUrl = '${d['url'] ?? ''}';
+    final onProductPage = pageUrl.contains('product-p-');
+    if (onProductPage &&
+        isProductData(title, image) &&
+        image.startsWith('http') &&
+        price > 0) {
       _finish(d);
+      return;
+    }
+    // Generic homepage/landing/search page: follow the first real product
+    // link found in the DOM instead of showing generic data.
+    final candidates =
+        (d['candidates'] as List?)?.map((e) => '$e').toList() ?? [];
+    final gid0 = '${d['goodsId'] ?? ''}';
+    final nextId = candidates.firstWhere(
+        (c) => c.isNotEmpty && !pageUrl.contains(c) && _navigatedToProduct != c,
+        orElse: () => '');
+    if (!onProductPage && nextId.isNotEmpty) {
+      _navigatedToProduct = nextId;
+      _attempts = 0;
+      _load(_productUrl(nextId));
+      return;
+    }
+    if (!onProductPage && gid0.isNotEmpty && _navigatedToProduct != gid0) {
+      _navigatedToProduct = gid0;
+      _attempts = 0;
+      _load(_productUrl(gid0));
       return;
     }
 
