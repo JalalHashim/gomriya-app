@@ -232,8 +232,9 @@ class _ShimmerState extends State<Shimmer>
 }
 
 
-/// Animated gomriya dove: gentle bobbing, wing-flutter (scale/rotation)
-/// and an optional flight path. Transparent logo, no squares.
+/// Animated gomriya dove: perches on its branch, crouches, takes off
+/// with fast wing-flaps along a flight arc shedding feather particles,
+/// glides, then lands back. Transparent logo, no squares.
 class AnimatedDove extends StatefulWidget {
   final double size;
   final bool flying;
@@ -245,31 +246,143 @@ class AnimatedDove extends StatefulWidget {
 class _AnimatedDoveState extends State<AnimatedDove>
     with SingleTickerProviderStateMixin {
   late final AnimationController _c = AnimationController(
-      vsync: this, duration: const Duration(milliseconds: 1600))
-    ..repeat(reverse: true);
+      vsync: this, duration: const Duration(milliseconds: 4200))
+    ..repeat();
   @override
   void dispose() { _c.dispose(); super.dispose(); }
+
   @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-    animation: _c,
-    builder: (_, child) {
-      final t = Curves.easeInOut.transform(_c.value);
-      final flap = math.sin(_c.value * math.pi * 4);
-      return Transform.translate(
-        offset: Offset(widget.flying ? (t - 0.5) * 46 : 0, -8 * t),
-        child: Transform.rotate(
-          angle: -0.06 + 0.10 * t + 0.03 * flap,
-          child: Transform.scale(
-            scaleX: 1 + 0.05 * flap,
-            scaleY: 1 - 0.04 * flap,
-            child: child,
-          ),
-        ),
-      );
-    },
-    child: Image.asset('assets/images/logo-transparent.png',
-        height: widget.size, fit: BoxFit.contain),
-  );
+  Widget build(BuildContext context) {
+    final size = widget.size;
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _c,
+        builder: (_, child) {
+          final v = _c.value; // 0..1 full perch->flight->land cycle
+          // Phases: perch .0-.18, crouch .18-.26, takeoff/flight .26-.72,
+          // glide+descend .72-.92, settle .92-1.
+          double dx = 0, dy = 0, rot = 0, flapAmp = 0.02, flapHz = 2;
+          if (v < 0.18) {
+            dy = -2 * math.sin(v / 0.18 * math.pi); // breathing bob
+            rot = 0.02 * math.sin(v * 20);
+          } else if (v < 0.26) {
+            final t = (v - 0.18) / 0.08;
+            dy = 5 * Curves.easeIn.transform(t); // crouch before takeoff
+            rot = -0.10 * t;
+            flapAmp = 0.10; flapHz = 10;
+          } else if (v < 0.72) {
+            final t = (v - 0.26) / 0.46;
+            final e = Curves.easeInOut.transform(t);
+            dx = (widget.flying ? 64 : 34) * math.sin(e * math.pi);
+            dy = -5 - (widget.flying ? 44 : 26) * math.sin(e * math.pi);
+            rot = -0.16 + 0.30 * e;
+            flapAmp = 0.16 * (1 - 0.5 * t); flapHz = 16 - 7 * t;
+          } else if (v < 0.92) {
+            final t = (v - 0.72) / 0.20;
+            final e = Curves.easeOut.transform(t);
+            dx = (widget.flying ? 64 : 34) * math.sin(math.pi) * (1 - e);
+            dy = -8 * (1 - e);
+            rot = 0.14 * (1 - e);
+            flapAmp = 0.05; flapHz = 6;
+          } else {
+            final t = (v - 0.92) / 0.08;
+            dy = 3 * math.sin(t * math.pi); // landing settle
+          }
+          final flap = math.sin(v * math.pi * 2 * flapHz) * flapAmp;
+          final airborne = v > 0.26 && v < 0.92;
+          return SizedBox(
+            width: size * 1.9,
+            height: size * 1.35,
+            child: Stack(
+              alignment: Alignment.center,
+              clipBehavior: Clip.none,
+              children: [
+                // Branch the dove perches on; fades as it leaves.
+                Positioned(
+                  bottom: size * 0.10,
+                  child: Opacity(
+                    opacity: airborne ? 0.35 : 0.9,
+                    child: Container(
+                      width: size * 0.95, height: 4,
+                      decoration: BoxDecoration(
+                        gradient: const LinearGradient(colors: [
+                          Color(0x005C2440), Color(0xFF5C2440),
+                          Color(0xFFC4964A), Color(0x00C4964A)]),
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                    ),
+                  ),
+                ),
+                if (airborne)
+                  CustomPaint(
+                    size: Size(size * 1.9, size * 1.35),
+                    painter: _FeatherPainter(v, size),
+                  ),
+                Transform.translate(
+                  offset: Offset(dx, dy),
+                  child: Transform.rotate(
+                    angle: rot,
+                    child: _doveFrame(v, size, child),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+        child: Image.asset('assets/images/logo-transparent.png',
+            height: size, fit: BoxFit.contain),
+      ),
+    );
+  }
+}
+
+/// Real wing poses: perch logo, then generated frames wings-up / mid /
+/// down / glide, cross-faded at flap rate so wings actually move.
+Widget _doveFrame(double v, double size, Widget? perch) {
+  if (v < 0.22 || v >= 0.96) return perch ?? const SizedBox.shrink();
+  if (v >= 0.72 && v < 0.92) {
+    return Image.asset('assets/images/dove-frame-4.png',
+        height: size, fit: BoxFit.contain); // glide
+  }
+  const seq = [1, 2, 3, 2]; // up -> mid -> down -> mid
+  final rate = v < 0.5 ? 14.0 : 9.0; // fast flap on takeoff, slower after
+  final pos = (v * rate) % seq.length;
+  final i = pos.floor(), frac = pos - i;
+  final a = seq[i], b = seq[(i + 1) % seq.length];
+  return Stack(alignment: Alignment.center, children: [
+    Image.asset('assets/images/dove-frame-$a.png',
+        height: size, fit: BoxFit.contain),
+    Opacity(
+      opacity: frac,
+      child: Image.asset('assets/images/dove-frame-$b.png',
+          height: size, fit: BoxFit.contain),
+    ),
+  ]);
+}
+
+/// Small gold feather motes shed behind the dove during flight.
+class _FeatherPainter extends CustomPainter {
+  final double v;
+  final double size;
+  const _FeatherPainter(this.v, this.size);
+  @override
+  void paint(Canvas canvas, Size s) {
+    final paint = Paint()..color = const Color(0xFFC4964A);
+    for (var i = 0; i < 7; i++) {
+      final t = (v * 1.6 + i / 7) % 1.0;
+      final x = s.width * (0.72 - 0.45 * t) + 10 * math.sin(i * 2.3 + v * 9);
+      final y = s.height * (0.30 + 0.45 * t);
+      paint.color = const Color(0xFFC4964A).withValues(alpha: 0.55 * (1 - t));
+      canvas.save();
+      canvas.translate(x, y);
+      canvas.rotate(t * 4 + i);
+      canvas.drawOval(
+          Rect.fromCenter(center: Offset.zero, width: 7, height: 3), paint);
+      canvas.restore();
+    }
+  }
+  @override
+  bool shouldRepaint(_FeatherPainter old) => old.v != v;
 }
 
 Widget sectionTitle(String t, {String? sub, VoidCallback? onMore}) => Padding(
@@ -1412,7 +1525,7 @@ class CategoryPage extends StatelessWidget {
     appBar: AppBar(title: Text(title, style: head(25, plum))),
     body: products.isEmpty
         ? emptyState(Icons.search_off_rounded, 'ما لقينا قطع مطابقة',
-            'جرّبي كلمة تانية، أو الصقي كود القطعة في الرئيسية')
+            'جرّبي كلمة تانية، أو الصقي رابط القطعة أو Item ID أو الكود في الرئيسية')
         : GridView.builder(
             padding: const EdgeInsets.all(18),
             gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
@@ -1446,7 +1559,7 @@ class _HomePageState extends State<HomePage> {
   static const banners = [
     ('assets/images/hero.webp', 'تشكيلة المناسبات', 'فساتين تليق بفرحتك، خصومات لحد 35%'),
     ('assets/images/abaya.webp', 'عبايات راقية', 'تطريز جميل وقماش انسيابي خفيف'),
-    ('assets/images/splash-hero.webp', 'قطعتك من شي إن', 'الصقي الكود وخلّي الباقي علينا'),
+    ('assets/images/splash-hero.webp', 'قطعتك من شي إن', 'الصقي الرابط وخلّي الباقي علينا'),
   ];
   static const cats = [
     ('فساتين', 'assets/images/catalog/dresses-5.jpg'),
@@ -1505,35 +1618,20 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> openCode() async {
     final t = codeC.text.trim();
-    if (t.length < 5) {
-      snack(context, 'الصقي كود القطعة أو رابطها أولاً');
+    if (t.length < 5 || sheinUrlFor(t) == null) {
+      snack(context, 'الصقي رابط القطعة أو Item ID أو كودها');
       return;
     }
     setState(() => busy = true);
     try {
-      Map? d;
-      try {
-        final res = await Supabase.instance.client.functions
-            .invoke('resolve-product', body: {'input': t})
-            .timeout(const Duration(seconds: 12));
-        final data = res.data;
-        if (data is Map &&
-            isProductData('${data['title'] ?? ''}', '${data['image'] ?? ''}') &&
-            '${data['title'] ?? ''}'.isNotEmpty &&
-            '${data['image'] ?? ''}'.startsWith('http') &&
-            ((data['priceSar'] as num?) ?? 0) > 0) {
-          d = data;
-        }
-      } catch (_) {
-        d = null;
-      }
-      if (d == null) {
-        if (!mounted) return;
-        d = await Navigator.push<Map<String, dynamic>>(
-          context,
-          MaterialPageRoute(builder: (_) => SheinResolverPage(input: t)),
-        );
-      }
+      // WebView only: the Edge function returned wrong/recommended
+      // products (e.g. eyelashes for a dress code) and SHEIN blocks
+      // server IPs anyway. The customer's own connection is the source.
+      if (!mounted) return;
+      final Map? d = await Navigator.push<Map<String, dynamic>>(
+        context,
+        MaterialPageRoute(builder: (_) => SheinResolverPage(input: t)),
+      );
       if (d == null) throw Exception('not_resolved');
       final sizes = (d['sizes'] as List?)?.cast<String>() ?? <String>[];
       final colors = (d['colors'] as List?)?.cast<String>() ?? <String>[];
@@ -1706,7 +1804,7 @@ class _HomePageState extends State<HomePage> {
                         children: [
                           Text('عندك كود قطعة من شي إن؟',
                               style: head(20, Colors.white)),
-                          const Text('الصقي الكود أو الرابط ونشوفها ليك بسعرها النهائي',
+                          const Text('الصقي رابط القطعة أو Item ID أو الكود ونشوفها ليك بسعرها النهائي',
                               style: TextStyle(
                                   color: Color(0xFFF3D9E4), fontSize: 13)),
                         ])),
@@ -1717,7 +1815,7 @@ class _HomePageState extends State<HomePage> {
                       child: TextField(
                         controller: codeC,
                         decoration: const InputDecoration(
-                          hintText: 'الكود أو رابط القطعة',
+                          hintText: 'الصقي رابط القطعة أو Item ID أو الكود',
                           prefixIcon: Icon(Icons.content_paste_rounded,
                               color: plum),
                         ),
@@ -2593,16 +2691,33 @@ class _PaymentPageState extends State<PaymentPage> {
               notice == null ? 'رفع إشعار التحويل' : 'تم اختيار الإشعار',
             ),
             onPressed: () async {
-              final f = await ImagePicker().pickImage(
-                source: ImageSource.gallery,
-              );
-              if (f != null) {
+              try {
+                // Downscale on pick: full-resolution screenshots crashed
+                // OCR / image decode on iPhone (app exited).
+                final f = await ImagePicker().pickImage(
+                  source: ImageSource.gallery,
+                  maxWidth: 1400,
+                  maxHeight: 1400,
+                  imageQuality: 82,
+                );
+                if (f == null || !mounted) return;
                 setState(() { notice = f.path; readingNotice = true; ocr = null; });
                 try {
-                  final r = await readBankakNotice(f.path);
+                  final r = await readBankakNotice(f.path)
+                      .timeout(const Duration(seconds: 20));
                   if (mounted) setState(() => ocr = r);
-                } catch (_) {}
+                } catch (_) {
+                  // OCR is assist only; a failed read never blocks upload.
+                  if (mounted) {
+                    snack(context, 'ما قدرنا نقرأ الإشعار تلقائياً، لكن الصورة اترفعت وبنراجعها');
+                  }
+                }
                 if (mounted) setState(() => readingNotice = false);
+              } catch (_) {
+                if (mounted) {
+                  setState(() => readingNotice = false);
+                  snack(context, 'ما قدرنا نفتح الصور، جرّبي مرة أخرى');
+                }
               }
             },
           ),
@@ -2610,7 +2725,7 @@ class _PaymentPageState extends State<PaymentPage> {
             const SizedBox(height: 12),
             ClipRRect(
               borderRadius: BorderRadius.circular(16),
-              child: Image.file(File(notice!), height: 180, fit: BoxFit.cover),
+              child: Image.file(File(notice!), height: 180, fit: BoxFit.cover, cacheWidth: 900),
             ),
           ],
           if (readingNotice) ...[
