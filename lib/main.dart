@@ -254,7 +254,7 @@ class _AnimatedDoveState extends State<AnimatedDove>
   // and every instance), then one unhurried flight (~3.4s). Never a fast
   // mechanical repeat.
   double _perchSecs = 8;
-  static const _flightSecs = 3.4;
+  double _flightSecs = 3.8; double _loopW = 1, _loopH = 1;
   late final AnimationController _c = AnimationController(
       vsync: this, duration: const Duration(seconds: 11))
     ..addStatusListener((st) {
@@ -262,7 +262,7 @@ class _AnimatedDoveState extends State<AnimatedDove>
     });
   double get _perchEnd => _perchSecs / (_perchSecs + _flightSecs);
   void _nextCycle() {
-    _perchSecs = 6 + _rng.nextDouble() * 9; // 6-15s, irregular
+    _perchSecs = 6 + _rng.nextDouble() * 9; _flightSecs = 3.2 + _rng.nextDouble() * 1.5; _loopW = 0.85 + _rng.nextDouble() * 0.35; _loopH = 0.85 + _rng.nextDouble() * 0.4;
     _c.duration =
         Duration(milliseconds: ((_perchSecs + _flightSecs) * 1000).round());
     _c.forward(from: 0);
@@ -289,35 +289,69 @@ class _AnimatedDoveState extends State<AnimatedDove>
           final pe = _perchEnd;
           // Flight-local progress 0..1 once she leaves the branch.
           final fv = v <= pe ? 0.0 : (v - pe) / (1 - pe);
-          double dx = 0, dy = 0, rot = 0, flapAmp = 0.02, flapHz = 2;
-          if (v < pe) {
-            dy = -2 * math.sin(v / pe * math.pi * 3); // slow breathing
-            rot = 0.015 * math.sin(v * 30); // occasional head tilt
-          } else if (fv < 0.12) {
-            final t = fv / 0.12;
-            dy = 5 * Curves.easeIn.transform(t); // crouch before takeoff
-            rot = -0.10 * t;
-            flapAmp = 0.10; flapHz = 10;
-          } else if (fv < 0.72) {
-            final t = (fv - 0.12) / 0.60;
-            final e = Curves.easeInOut.transform(t);
-            dx = (widget.flying ? 64 : 34) * math.sin(e * math.pi);
-            dy = -5 - (widget.flying ? 44 : 26) * math.sin(e * math.pi);
-            rot = -0.16 + 0.30 * e;
-            flapAmp = 0.16 * (1 - 0.5 * t); flapHz = 16 - 7 * t;
-          } else if (fv < 0.94) {
-            final t = (fv - 0.72) / 0.22;
-            final e = Curves.easeOut.transform(t);
-            dx = (widget.flying ? 64 : 34) * math.sin(math.pi) * (1 - e);
-            dy = -8 * (1 - e);
-            rot = 0.14 * (1 - e);
-            flapAmp = 0.05; flapHz = 6;
-          } else {
-            final t = (fv - 0.94) / 0.06;
-            dy = 3 * math.sin(t * math.pi); // landing settle
+          double dx = 0, dy = 0, rot = 0, flip = 1, flapPhase = 0;
+          // Closed teardrop loop: she always travels head-first. Tangent
+          // (sampled) gives pitch + bank; sprite mirrors smoothly when
+          // the tangent points left, so she never slides backwards.
+          Offset loopAt(double u) {
+            final ph = u * math.pi * 2;
+            final w = (widget.flying ? 58 : 32) * _loopW;
+            final h = (widget.flying ? 30 : 19) * _loopH;
+            return Offset(w * math.sin(ph) * (1 + 0.14 * math.cos(ph)),
+                -h * (1 - math.cos(ph)) * (0.88 + 0.12 * math.sin(ph)));
           }
-          final flap = math.sin(v * math.pi * 2 * flapHz) * flapAmp;
-          final airborne = v > pe && fv > 0.12 && fv < 0.94;
+          if (v < pe) {
+            dy = -2 * math.sin(v / pe * math.pi * 3);
+            rot = 0.015 * math.sin(v * 30);
+          } else if (fv < 0.08) {
+            final t = fv / 0.08;
+            dy = 5 * Curves.easeIn.transform(t); // crouch, head forward
+            rot = 0.08 * t; flapPhase = t * 1.2;
+          } else if (fv < 0.78) {
+            // Main flight: first 88% of the loop. Ease accel/decel,
+            // derivative always > 0, head always leads the tangent.
+            final t = (fv - 0.08) / 0.70;
+            final u = 0.88 *
+                (t - 0.10 * math.sin(t * math.pi * 2) / (math.pi * 2));
+            final pos = loopAt(u);
+            final tan = loopAt((u + 0.004).clamp(0, 1)) - loopAt((u - 0.004).clamp(0, 1));
+            dx = pos.dx; dy = pos.dy;
+            flip = (tan.dx / 6).clamp(-1.0, 1.0); // smooth mirror in turn
+            if (flip.abs() < 0.25) flip = flip.isNegative ? -0.25 : 0.25;
+            final pitch = math.atan2(tan.dy, tan.dx.abs());
+            final bank = -0.20 * math.sin(u * math.pi * 2); // lean into curve
+            rot = (pitch * 0.55 + bank).clamp(-0.55, 0.55);
+            // Wingbeats synced to speed: fast takeoff, glide over the top.
+            flapPhase = 9.5 * u + 1.2 * math.sin(u * math.pi * 2);
+            dy += 2.2 * math.sin(flapPhase * math.pi * 2); // body bob/downstroke
+          } else if (fv < 0.93) {
+            // Landing approach: leave the loop early and glide/brake
+            // into the branch. easeOutCubic = gradual deceleration;
+            // body pitches up (chest forward, tail down) to brake,
+            // wings beat slower but deeper, head stays forward (+x).
+            final t = (fv - 0.78) / 0.15;
+            final e = Curves.easeOutCubic.transform(t);
+            final from = loopAt(0.88);
+            // Slight arc: hover a touch above the branch before touch.
+            dx = from.dx * (1 - e);
+            dy = from.dy * (1 - e) - 7 * math.sin(e * math.pi) * (1 - e);
+            flip = 1; // approaching head-first, facing travel
+            // Pitch up to brake, easing back level near touchdown.
+            rot = -0.34 * math.sin(math.min(1.0, t * 1.25) * math.pi * 0.72);
+            // Braking flaps: fewer, deeper beats as speed drops.
+            flapPhase = 8.36 + 2.2 * Curves.easeOut.transform(t);
+            dy += 1.6 * (1 - t) * math.sin(flapPhase * math.pi * 2);
+          } else {
+            // Touchdown + settle: small balance sway and dip that
+            // decays, wings fold (frame fades to perch), then still.
+            final t = (fv - 0.93) / 0.07;
+            final decay = math.exp(-3.2 * t);
+            dy = 3.2 * decay * math.sin(t * math.pi * 2.2);
+            dx = 1.4 * decay * math.sin(t * math.pi * 1.6);
+            rot = 0.07 * decay * math.sin(t * math.pi * 2.6 + 0.6);
+            flapPhase = 10.56 + 0.5 * t; // last slow fold beats
+          }
+          final airborne = v > pe && fv > 0.12 && fv < 0.93;
           return SizedBox(
             width: size * 1.9,
             height: size * 1.35,
@@ -350,7 +384,11 @@ class _AnimatedDoveState extends State<AnimatedDove>
                   offset: Offset(dx, dy),
                   child: Transform.rotate(
                     angle: rot,
-                    child: _doveFrame(fv, size, child),
+                    child: Transform(
+                      alignment: Alignment.center,
+                      transform: Matrix4.diagonal3Values(flip, 1, 1),
+                      child: _doveFrame(fv, size, child, flapPhase),
+                    ),
                   ),
                 ),
               ],
@@ -366,15 +404,27 @@ class _AnimatedDoveState extends State<AnimatedDove>
 
 /// Real wing poses: perch logo, then generated frames wings-up / mid /
 /// down / glide, cross-faded at flap rate so wings actually move.
-Widget _doveFrame(double v, double size, Widget? perch) {
-  if (v < 0.08 || v >= 0.97) return perch ?? const SizedBox.shrink();
-  if (v >= 0.72 && v < 0.92) {
+Widget _doveFrame(double v, double size, Widget? perch, [double flapPhase = 0]) {
+  if (v < 0.08 || v >= 1.0) return perch ?? const SizedBox.shrink();
+  if (v >= 0.93) {
+    // Settle: last braking beats cross-fade into the perched pose.
+    final t = (v - 0.93) / 0.07;
+    const seq = [1, 2, 3, 2];
+    final f = seq[(flapPhase * seq.length).floor() % seq.length];
+    return Stack(alignment: Alignment.center, children: [
+      Opacity(
+          opacity: 1 - t,
+          child: Image.asset('assets/images/dove-frame-$f.png',
+              height: size, fit: BoxFit.contain)),
+      Opacity(opacity: t, child: perch ?? const SizedBox.shrink()),
+    ]);
+  }
+  if (v >= 0.50 && v < 0.68) { // glide over top of loop
     return Image.asset('assets/images/dove-frame-4.png',
         height: size, fit: BoxFit.contain); // glide
   }
   const seq = [1, 2, 3, 2]; // up -> mid -> down -> mid
-  final rate = v < 0.5 ? 14.0 : 9.0; // fast flap on takeoff, slower after
-  final pos = (v * rate) % seq.length;
+  final pos = (flapPhase * seq.length) % seq.length; // synced to flight speed
   final i = pos.floor(), frac = pos - i;
   final a = seq[i], b = seq[(i + 1) % seq.length];
   return Stack(alignment: Alignment.center, children: [
@@ -860,12 +910,25 @@ class Store extends ChangeNotifier {
       if (uid != null) {
         String? noticeUrl;
         if (noticePath != null) {
-          final ext = noticePath.split('.').last.toLowerCase();
-          final path = '$uid/${DateTime.now().millisecondsSinceEpoch}.$ext';
-          await client.storage
-              .from('bankak-notices')
-              .upload(path, File(noticePath));
-          noticeUrl = path;
+          // Isolated: a storage failure must not kill the order or the app.
+          try {
+            var ext = noticePath.split('.').last.toLowerCase();
+            if (!['jpg', 'jpeg', 'png', 'webp'].contains(ext)) ext = 'jpg';
+            final path = '$uid/${DateTime.now().millisecondsSinceEpoch}.$ext';
+            await client.storage.from('bankak-notices').upload(
+                  path,
+                  File(noticePath),
+                  fileOptions: FileOptions(
+                      contentType: ext == 'png'
+                          ? 'image/png'
+                          : ext == 'webp'
+                              ? 'image/webp'
+                              : 'image/jpeg'),
+                ).timeout(const Duration(seconds: 60));
+            noticeUrl = path;
+          } catch (_) {
+            order['noticeUploadFailed'] = true;
+          }
         }
         final payload = <String, dynamic>{
           'user_id': uid,
@@ -910,6 +973,9 @@ final store = Store();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Never let a stray async/framework error take the app down.
+  FlutterError.onError = (d) => FlutterError.presentError(d);
+  ui.PlatformDispatcher.instance.onError = (e, st) => true;
   try {
     await Supabase.initialize(
       url: AppConfig.supabaseUrl,
@@ -1168,17 +1234,55 @@ class _SplashPageState extends State<SplashPage>
                     const AnimatedDove(size: 118, flying: true),
                   ),
                   _rise(
-                    _seg(0.10, 0.38),
-                    Text('قُمرية', style: head(54, plum)),
-                  ),
-                  _rise(
-                    _seg(0.18, 0.44),
-                    const Text(
-                      'G O M R I Y A',
-                      style: TextStyle(
-                        color: Color(0xFF966432),
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 3,
+                    _seg(0.10, 0.44),
+                    Container(
+                      padding: const EdgeInsets.fromLTRB(30, 2, 30, 12),
+                      decoration: BoxDecoration(
+                        color: cream.withValues(alpha: 0.78),
+                        borderRadius: BorderRadius.circular(28),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.65),
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: plum.withValues(alpha: 0.18),
+                            blurRadius: 24,
+                            offset: const Offset(0, 8),
+                          ),
+                        ],
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            'قُمرية',
+                            style: head(54, plum).copyWith(
+                              shadows: const [
+                                Shadow(
+                                  color: Colors.white,
+                                  blurRadius: 12,
+                                  offset: Offset(0, 1),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const Text(
+                            'GOMRIYA',
+                            style: TextStyle(
+                              color: plum,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 7,
+                              shadows: [
+                                Shadow(
+                                  color: Colors.white,
+                                  blurRadius: 10,
+                                  offset: Offset(0, 1),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
@@ -1302,10 +1406,10 @@ class _AuthPageState extends State<AuthPage> {
         final res = await auth.signUp(
           email: email,
           password: passC.text,
-          data: {'full_name': nameC.text.trim(), 'phone': fullPhone},
+          data: {'full_name': _normalizeName(nameC.text), 'phone': fullPhone},
         );
         store
-          ..name = nameC.text.trim()
+          ..name = _normalizeName(nameC.text)
           ..email = email
           ..phone = fullPhone;
         if (res.session == null ||
@@ -1510,13 +1614,11 @@ class _AuthPageState extends State<AuthPage> {
                 if (register) ...[
                   _field(
                     nameC,
-                    'الاسم الكامل (الأول والأخير)',
+                    'الاسم الأول والأخير',
                     Icons.person_outline,
                     hint: 'مثال: فريدة محمد',
                     v: (s) =>
-                        (s == null || s.trim().split(RegExp(r'\s+')).length < 2)
-                            ? 'اكتبي الاسم الأول والأخير، مثال: فريدة محمد'
-                            : null,
+                        (s == null || !_isFullName(s)) ? _fullNameError : null,
                   ),
                   const SizedBox(height: 14),
                 ],
@@ -3253,33 +3355,73 @@ class _PaymentPageState extends State<PaymentPage> {
               notice == null ? 'رفع إشعار التحويل' : 'تم اختيار الإشعار',
             ),
             onPressed: () async {
+              // Each stage isolated: picker, validation, copy, OCR.
+              // Nothing here may exit the app; every failure is Arabic.
+              XFile? f;
               try {
-                // Downscale on pick: full-resolution screenshots crashed
-                // OCR / image decode on iPhone (app exited).
-                final f = await ImagePicker().pickImage(
+                f = await ImagePicker().pickImage(
                   source: ImageSource.gallery,
-                  maxWidth: 1400,
-                  maxHeight: 1400,
-                  imageQuality: 82,
+                  maxWidth: 1200,
+                  maxHeight: 1200,
+                  imageQuality: 75,
+                  requestFullMetadata: false,
                 );
-                if (f == null || !mounted) return;
-                setState(() { notice = f.path; readingNotice = true; ocr = null; });
-                try {
-                  final r = await readBankakNotice(f.path)
-                      .timeout(const Duration(seconds: 20));
-                  if (mounted) setState(() => ocr = r);
-                } catch (_) {
-                  // OCR is assist only; a failed read never blocks upload.
-                  if (mounted) {
-                    snack(context, 'ما قدرنا نقرأ الإشعار تلقائياً، لكن الصورة اترفعت وبنراجعها');
-                  }
-                }
-                if (mounted) setState(() => readingNotice = false);
               } catch (_) {
                 if (mounted) {
-                  setState(() => readingNotice = false);
-                  snack(context, 'ما قدرنا نفتح الصور، جرّبي مرة أخرى');
+                  snack(context,
+                      'ما قدرنا نفتح الصور، تأكدي من إذن الصور وجرّبي مرة أخرى');
                 }
+                return;
+              }
+              if (f == null || !mounted) return;
+              String savedPath;
+              try {
+                final bytes = await f.readAsBytes();
+                if (bytes.length < 1024) {
+                  if (mounted) snack(context, 'الصورة دي فاضية، اختاري صورة الإشعار');
+                  return;
+                }
+                if (bytes.length > 8 * 1024 * 1024) {
+                  if (mounted) {
+                    snack(context, 'الصورة كبيرة شديد، اختاري لقطة شاشة للإشعار');
+                  }
+                  return;
+                }
+                final isJpeg = bytes.length > 2 && bytes[0] == 0xFF && bytes[1] == 0xD8;
+                final isPng = bytes.length > 4 && bytes[0] == 0x89 && bytes[1] == 0x50;
+                final isWebp = bytes.length > 12 &&
+                    String.fromCharCodes(bytes.sublist(8, 12)) == 'WEBP';
+                if (!isJpeg && !isPng && !isWebp) {
+                  if (mounted) {
+                    snack(context,
+                        'صيغة الصورة دي ما مدعومة، خدي لقطة شاشة للإشعار وارفعيها');
+                  }
+                  return;
+                }
+                final ext = isPng ? 'png' : isWebp ? 'webp' : 'jpg';
+                final out = File(
+                    '${Directory.systemTemp.path}/gomriya_notice_${DateTime.now().millisecondsSinceEpoch}.$ext');
+                await out.writeAsBytes(bytes, flush: true);
+                savedPath = out.path;
+              } catch (_) {
+                if (mounted) {
+                  snack(context, 'ما قدرنا نجهّز الصورة، جرّبي صورة تانية');
+                }
+                return;
+              }
+              if (!mounted) return;
+              setState(() { notice = savedPath; readingNotice = true; ocr = null; });
+              try {
+                final r = await readBankakNotice(savedPath)
+                    .timeout(const Duration(seconds: 20));
+                if (mounted) setState(() => ocr = r);
+              } catch (_) {
+                if (mounted) {
+                  snack(context,
+                      'ما قدرنا نقرأ الإشعار تلقائياً، لكن الصورة جاهزة وبنراجعها');
+                }
+              } finally {
+                if (mounted) setState(() => readingNotice = false);
               }
             },
           ),
@@ -3287,7 +3429,10 @@ class _PaymentPageState extends State<PaymentPage> {
             const SizedBox(height: 12),
             ClipRRect(
               borderRadius: BorderRadius.circular(16),
-              child: Image.file(File(notice!), height: 180, fit: BoxFit.cover, cacheWidth: 900),
+              child: Image.file(File(notice!), height: 180, fit: BoxFit.cover, cacheWidth: 900,
+                  errorBuilder: (_, _, _) => Container(
+                      height: 120, color: soft, alignment: Alignment.center,
+                      child: const Text('تم اختيار الإشعار', style: TextStyle(color: plum, fontWeight: FontWeight.w700)))),
             ),
           ],
           if (readingNotice) ...[
@@ -3336,8 +3481,21 @@ class _PaymentPageState extends State<PaymentPage> {
                       return;
                     }
                     setState(() => busy = true);
-                    final order = await store.placeOrder(notice, ocr);
+                    Map<String, dynamic> order;
+                    try {
+                      order = await store.placeOrder(notice, ocr);
+                    } catch (_) {
+                      if (mounted) {
+                        setState(() => busy = false);
+                        snack(context, 'حصلت مشكلة في إرسال الطلب، جرّبي مرة أخرى');
+                      }
+                      return;
+                    }
                     if (!context.mounted) return;
+                    if (order['noticeUploadFailed'] == true) {
+                      snack(context,
+                          'طلبك اتسجل، لكن صورة الإشعار ما وصلتنا، بنكلمك نطلبها منك');
+                    }
                     Navigator.pushReplacement(
                       context,
                       MaterialPageRoute(builder: (_) => const Shell()),
@@ -4115,8 +4273,16 @@ class _ChangePasswordSheetState extends State<ChangePasswordSheet> {
 }
 
 
+bool _isFullName(String s) =>
+    s.trim().split(RegExp(r'\s+')).where((w) => w.isNotEmpty).length >= 2;
+String _normalizeName(String s) =>
+    s.trim().split(RegExp(r'\s+')).where((w) => w.isNotEmpty).join(' ');
+const _fullNameError =
+    'الاسم الواحد ما بكفي، اكتبي الاسم الأول والأخير، مثال: فريدة محمد';
+
 Future<void> _editSheet(BuildContext context, String title,
-    List<Widget> fields, VoidCallback onSave) async {
+    List<Widget> fields, VoidCallback onSave,
+    {String? Function()? validate}) async {
   await showModalBottomSheet<void>(
     context: context, isScrollControlled: true, backgroundColor: cream,
     shape: const RoundedRectangleBorder(
@@ -4135,6 +4301,11 @@ Future<void> _editSheet(BuildContext context, String title,
         ...fields,
         const SizedBox(height: 20),
         GradientButton('حفظ', icon: Icons.check_rounded, onTap: () async {
+          final err = validate?.call();
+          if (err != null) {
+            snack(ctx, err);
+            return;
+          }
           onSave();
           await store.syncProfile();
           if (ctx.mounted) Navigator.pop(ctx);
@@ -4145,11 +4316,12 @@ Future<void> _editSheet(BuildContext context, String title,
   );
 }
 
-Widget _editField(TextEditingController c, String label, IconData icon) =>
+Widget _editField(TextEditingController c, String label, IconData icon,
+        {String? hint}) =>
     Padding(
       padding: const EdgeInsets.only(bottom: 14),
       child: TextField(controller: c,
-          decoration: InputDecoration(labelText: label,
+          decoration: InputDecoration(labelText: label, hintText: hint,
               prefixIcon: Icon(icon, color: plum))),
     );
 
@@ -4157,9 +4329,13 @@ Future<void> _editProfile(BuildContext context) async {
   final n = TextEditingController(text: store.name);
   final ph = TextEditingController(text: store.phone);
   await _editSheet(context, 'بياناتي', [
-    _editField(n, 'الاسم الكامل', Icons.person_outline),
+    _editField(n, 'الاسم الأول والأخير', Icons.person_outline,
+        hint: 'مثال: فريدة محمد'),
     _editField(ph, 'رقم التلفون', Icons.phone_outlined),
-  ], () { store.name = n.text.trim(); store.phone = ph.text.trim(); });
+  ], () {
+    store.name = _normalizeName(n.text);
+    store.phone = ph.text.trim();
+  }, validate: () => _isFullName(n.text) ? null : _fullNameError);
 }
 
 Future<void> _editAddress(BuildContext context) async {
