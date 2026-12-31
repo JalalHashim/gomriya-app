@@ -60,11 +60,9 @@ String? sheinUrlFor(String rawInput) {
   // landing), then verified on the exact product page. Search-result
   // candidates are recommendations and are never accepted, so a code
   // either returns its own product or fails, never a wrong one.
-  final code = RegExp(r'\b(?:[A-Za-z0-9]{6,10}|(?:sz|sw|sh)[a-z0-9]{10,})\b',
-          caseSensitive: false)
-      .firstMatch(raw)
-      ?.group(0);
-  if (code != null) return 'https://www.shein.com/sa/pdsearch/$code/';
+  // Short codes hidden for now (device test: code lands on SHEIN homepage,
+  // link + Item ID work). Re-enable only when code fetch is proven; until
+  // then a code is rejected with guidance, never a wrong product.
   return null;
 }
 
@@ -631,7 +629,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
                               fontWeight: FontWeight.w700)),
                       const SizedBox(height: 8),
                       const Text(
-                        'شي إن أخّر التحقق شوية. اضغطي حاولي مرة أخرى، وغالباً بتظهر طوالي. ولو ما ظهرت، تأكدي من الرابط أو الكود.',
+                        'شي إن أخّر التحقق شوية. اضغطي حاولي مرة أخرى، وغالباً بتظهر طوالي. ولو ما ظهرت، تأكدي من الرابط أو Item ID.',
                         style: TextStyle(color: _muted, height: 1.5),
                         textAlign: TextAlign.center,
                       ),
@@ -679,36 +677,59 @@ class _FlyingDove extends StatefulWidget {
 
 class _FlyingDoveState extends State<_FlyingDove>
     with SingleTickerProviderStateMixin {
-  // Loading dove truly flies: wing-frame sequence (up/mid/down/glide)
-  // cross-faded, on a gentle irregular flight path — never a static logo.
+  // Loading dove flies a forward loop: head always leads, sprite mirrors
+  // smoothly in the turn, wings sync to speed, duration varies per lap.
+  final _rng = math.Random();
   late final AnimationController _c = AnimationController(
-      vsync: this, duration: const Duration(milliseconds: 2600))
-    ..repeat();
+      vsync: this, duration: const Duration(milliseconds: 3400))
+    ..addStatusListener((st) {
+      if (st == AnimationStatus.completed && mounted) {
+        _c.duration = Duration(milliseconds: 3000 + _rng.nextInt(1600));
+        _c.forward(from: 0);
+      }
+    })
+    ..forward();
   @override
   void dispose() { _c.dispose(); super.dispose(); }
+  Offset _loopAt(double u) {
+    final ph = u * math.pi * 2;
+    return Offset(46 * math.sin(ph) * (1 + 0.14 * math.cos(ph)),
+        -24 * (1 - math.cos(ph)) * (0.88 + 0.12 * math.sin(ph)));
+  }
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: _c,
     builder: (_, __) {
-      final v = _c.value;
-      final dx = math.sin(v * math.pi * 2) * 34;
-      final dy = -math.sin(v * math.pi * 2 + 0.6) * 12;
-      final rot = math.cos(v * math.pi * 2) * 0.10;
-      const seq = [1, 2, 3, 2, 4, 2]; // flap, flap, glide, flap
-      final pos = (v * 9) % seq.length;
-      final i = pos.floor(), frac = pos - i;
-      final a = seq[i], b = seq[(i + 1) % seq.length];
+      final t = _c.value;
+      final u = t - 0.10 * math.sin(t * math.pi * 2) / (math.pi * 2);
+      final pos = _loopAt(u);
+      final tan = _loopAt((u + 0.004).clamp(0, 1)) - _loopAt((u - 0.004).clamp(0, 1));
+      var flip = (tan.dx / 5).clamp(-1.0, 1.0);
+      if (flip.abs() < 0.25) flip = flip.isNegative ? -0.25 : 0.25;
+      final pitch = math.atan2(tan.dy, tan.dx.abs());
+      final rot = (pitch * 0.55 - 0.20 * math.sin(u * math.pi * 2))
+          .clamp(-0.55, 0.55);
+      final flapPhase = 11 * u + 1.4 * math.sin(u * math.pi * 2);
+      const seq = [1, 2, 3, 2];
+      final glide = u > 0.42 && u < 0.60;
+      final p = (flapPhase * seq.length) % seq.length;
+      final i = p.floor(), frac = p - i;
+      final a = glide ? 4 : seq[i], b = glide ? 4 : seq[(i + 1) % seq.length];
       return Transform.translate(
-        offset: Offset(dx, dy),
+        offset: Offset(pos.dx, pos.dy + 2.2 * math.sin(flapPhase * math.pi * 2)),
         child: Transform.rotate(
           angle: rot,
-          child: Stack(alignment: Alignment.center, children: [
-            Image.asset('assets/images/dove-frame-$a.png', height: 110),
-            Opacity(
-              opacity: frac,
-              child: Image.asset('assets/images/dove-frame-$b.png', height: 110),
-            ),
-          ]),
+          child: Transform(
+            alignment: Alignment.center,
+            transform: Matrix4.diagonal3Values(flip, 1, 1),
+            child: Stack(alignment: Alignment.center, children: [
+              Image.asset('assets/images/dove-frame-$a.png', height: 110),
+              Opacity(
+                opacity: frac,
+                child: Image.asset('assets/images/dove-frame-$b.png', height: 110),
+              ),
+            ]),
+          ),
         ),
       );
     },
