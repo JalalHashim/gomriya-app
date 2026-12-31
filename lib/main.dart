@@ -2727,6 +2727,86 @@ class _SizeCell extends StatelessWidget {
       );
 }
 
+
+/// Dedupe same image in different size variants (SHEIN CDN serves
+/// _thumbnail / _405x552 / query-sized copies of one photo).
+List<String> dedupeImages(List<String> imgs) {
+  String key(String u) {
+    var k = u.split('?').first.toLowerCase();
+    k = k.replaceAll(RegExp(r'_(thumbnail|small|medium|large|\d+x\d+|crop[^/]*)'), '');
+    k = k.replaceAll(RegExp(r'/(thumbnail|small|medium)/'), '/');
+    return k;
+  }
+  int score(String u) =>
+      (u.contains('thumbnail') ? -10 : 0) + (u.contains('_405') ? -5 : 0) + u.length ~/ 50;
+  final best = <String, String>{};
+  final order = <String>[];
+  for (final u in imgs) {
+    if (u.isEmpty) continue;
+    final k = key(u);
+    if (!best.containsKey(k)) { best[k] = u; order.add(k); }
+    else if (score(u) > score(best[k]!)) best[k] = u;
+  }
+  return [for (final k in order) best[k]!];
+}
+
+class FullscreenGallery extends StatefulWidget {
+  final List<String> images;
+  final int initial;
+  const FullscreenGallery({super.key, required this.images, this.initial = 0});
+  @override
+  State<FullscreenGallery> createState() => _FullscreenGalleryState();
+}
+
+class _FullscreenGalleryState extends State<FullscreenGallery> {
+  late final _c = PageController(initialPage: widget.initial);
+  late int _page = widget.initial;
+  @override
+  void dispose() { _c.dispose(); super.dispose(); }
+  @override
+  Widget build(BuildContext context) {
+    final imgs = dedupeImages(widget.images);
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: Stack(children: [
+        PageView.builder(
+          controller: _c,
+          itemCount: imgs.length,
+          onPageChanged: (i) => setState(() => _page = i),
+          itemBuilder: (_, i) => InteractiveViewer(
+            minScale: 1, maxScale: 5,
+            child: Center(
+              child: imgs[i].startsWith('http')
+                  ? Image.network(imgs[i], fit: BoxFit.contain,
+                      errorBuilder: (_, _, _) => const Icon(
+                          Icons.image_not_supported_outlined, color: Colors.white54, size: 48))
+                  : Image.asset(imgs[i], fit: BoxFit.contain),
+            ),
+          ),
+        ),
+        Positioned(
+          top: MediaQuery.of(context).padding.top + 10, right: 16, left: 16,
+          child: Row(children: [
+            IconButton(
+              onPressed: () => Navigator.pop(context),
+              icon: const Icon(Icons.close_rounded, color: Colors.white, size: 30),
+              style: IconButton.styleFrom(backgroundColor: Colors.black45),
+            ),
+            const Spacer(),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+              decoration: BoxDecoration(color: Colors.black45,
+                  borderRadius: BorderRadius.circular(99)),
+              child: Text('${_page + 1} / ${imgs.length}',
+                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
+            ),
+          ]),
+        ),
+      ]),
+    );
+  }
+}
+
 class ProductPage extends StatefulWidget {
   final Product product;
   const ProductPage({super.key, required this.product});
@@ -2744,7 +2824,7 @@ class _ProductPageState extends State<ProductPage> {
   List<Product> get gallery {
     final p = widget.product;
     if (p.networkImage) {
-      final imgs = p.images.isEmpty ? [p.image] : p.images;
+      final imgs = dedupeImages(p.images.isEmpty ? [p.image] : [p.image, ...p.images]);
       return [
         for (final im in imgs)
           Product(p.id, p.name, p.desc, im, p.priceSar,
@@ -2781,12 +2861,18 @@ class _ProductPageState extends State<ProductPage> {
                   controller: galleryC,
                   itemCount: gallery.length,
                   onPageChanged: (i) => setState(() => page = i),
-                  itemBuilder: (_, i) => i == 0
-                      ? Hero(tag: 'img-${p.id}',
-                          child: productImage(gallery[i],
-                              height: 500, width: double.infinity))
-                      : productImage(gallery[i],
-                          height: 500, width: double.infinity),
+                  itemBuilder: (_, i) => GestureDetector(
+                    onTap: () => Navigator.push(context, MaterialPageRoute(
+                        builder: (_) => FullscreenGallery(
+                            images: [for (final g in gallery) g.image],
+                            initial: i))),
+                    child: i == 0
+                        ? Hero(tag: 'img-${p.id}',
+                            child: productImage(gallery[i],
+                                height: 500, width: double.infinity))
+                        : productImage(gallery[i],
+                            height: 500, width: double.infinity),
+                  ),
                 ),
               ),
               Positioned.fill(
