@@ -2234,6 +2234,20 @@ class _HomePageState extends State<HomePage> {
     if (!mounted) return;
     var spinning = false;
     String? result;
+    final firstName = store.name.trim().split(' ').first;
+    final surprise = ['wheel', 'box', 'scratch', 'flash'][_daySeed % 4];
+    final surpriseTitle = switch (surprise) {
+      'box' => 'صندوق مفاجأة ليك${firstName.isEmpty ? '' : ' يا $firstName'}',
+      'scratch' => 'بطاقة حظك اليوم${firstName.isEmpty ? '' : ' يا $firstName'}',
+      'flash' => 'عرض خاطف اليوم${firstName.isEmpty ? '' : ' يا $firstName'}',
+      _ => 'عجلة قُمرية ليك${firstName.isEmpty ? '' : ' يا $firstName'}',
+    };
+    final surpriseIcon = switch (surprise) {
+      'box' => Icons.redeem_rounded,
+      'scratch' => Icons.style_rounded,
+      'flash' => Icons.flash_on_rounded,
+      _ => Icons.casino_rounded,
+    };
     showGeneralDialog(
       context: context,
       barrierDismissible: true,
@@ -2247,17 +2261,24 @@ class _HomePageState extends State<HomePage> {
         builder: (ctx, setDlg) => AlertDialog(
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
           content: Column(mainAxisSize: MainAxisSize.min, children: [
+            Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: IconButton(
+                onPressed: () => Navigator.pop(ctx),
+                icon: const Icon(Icons.close_rounded, color: muted),
+              ),
+            ),
             AnimatedRotation(
               turns: spinning ? 6 : 0,
               duration: const Duration(milliseconds: 2200),
               curve: Curves.easeOutCubic,
               child: const AnimatedDove(size: 96, flying: true),
             ),
-            Text('عجلة قُمرية لليوم', style: head(24, plum)),
+            Text(surpriseTitle, style: head(24, plum)),
             const SizedBox(height: 8),
             Text(
                 result == null
-                    ? 'لفّي العجلة مرة واحدة اليوم واربحي كوبون حقيقي يطبق على طلبك.'
+                    ? switch (surprise) { 'box' => 'افتحي الصندوق واربحي كوبون حقيقي يطبق على طلبك.', 'scratch' => 'امسحي بطاقة الحظ واربحي كوبون حقيقي يطبق على طلبك.', 'flash' => 'عرض اليوم الخاطف: اربحي كوبون حقيقي قبل ما ينتهي اليوم.', _ => 'لفّي العجلة مرة واحدة اليوم واربحي كوبون حقيقي يطبق على طلبك.' }
                     : result == 'NONE'
                         ? 'حظك بكرة أحلى، العجلة بترجع كل يوم.'
                         : 'مبروك! ربحتي كوبون $result وطبقناه على سلتك.',
@@ -2265,8 +2286,8 @@ class _HomePageState extends State<HomePage> {
                 style: const TextStyle(color: muted, height: 1.6)),
             const SizedBox(height: 18),
             if (result == null)
-              GradientButton(spinning ? 'العجلة بتلف...' : 'لفّي العجلة',
-                  icon: Icons.casino_rounded, onTap: () async {
+              GradientButton(spinning ? 'لحظة...' : switch (surprise) { 'box' => 'افتحي الصندوق', 'scratch' => 'امسحي البطاقة', 'flash' => 'خدي العرض', _ => 'لفّي العجلة' },
+                  icon: surpriseIcon, onTap: () async {
                 if (spinning) return;
                 setDlg(() => spinning = true);
                 final r = await store.spinWheel();
