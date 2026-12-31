@@ -226,25 +226,78 @@ const _extractJs = r'''
       cand.push({id: id, href: h, text: (a.textContent || '').trim().slice(0, 120)});
     }
   });
-  // All gallery images: og first, then large product imgs + JSON image urls.
-  const imgSet = [];
+  // All gallery images: real distinct photos only. Size variants of the
+  // same photo (srcset entries, _thumbnail_405x552, ?imwidth=) share one
+  // identity key and collapse to the largest variant.
+  const imgKey = (u) => {
+    let k = (u || '').split('?')[0].toLowerCase();
+    k = k.replace(/^https?:\/\/[^/]+/, '');
+    k = k.replace(/_(thumbnail|square|crop|small|medium|large)[^/]*?(?=\.[a-z]+$)/, '');
+    k = k.replace(/_\d+x\d+(?=\.[a-z]+$)/, '');
+    k = k.replace(/-\d+x\d+(?=\.[a-z]+$)/, '');
+    return k;
+  };
+  const imgScore = (u) => {
+    const m = (u || '').match(/(\d{3,4})x(\d{3,4})/);
+    return (m ? parseInt(m[1]) : 900) - (/_(thumbnail|square|crop)/.test(u) ? 50 : 0);
+  };
+  const imgMap = new Map();
   const addImg = (u) => {
-    if (!u) return;
+    if (!u || typeof u !== 'string') return;
+    u = u.replace(/\\\//g, '/').trim();
     if (u.startsWith('//')) u = 'https:' + u;
-    u = u.replace(/\?.*$/, '');
-    if (/^https?:/.test(u) && !/logo|favicon|icon|sprite/i.test(u) && !imgSet.includes(u)) imgSet.push(u);
+    if (!/^https?:/.test(u) || /logo|favicon|icon|sprite|avatar/i.test(u)) return;
+    if (!/\.(jpe?g|png|webp)(\?|$)/i.test(u)) return;
+    const clean = u.split('?')[0];
+    const k = imgKey(clean);
+    if (!imgMap.has(k) || imgScore(clean) > imgScore(imgMap.get(k))) {
+      imgMap.set(k, clean);
+    }
   };
   addImg(image);
-  document.querySelectorAll('img').forEach((im) => {
-    const r = im.getBoundingClientRect();
-    if (r.width >= 200 && r.height >= 200 && r.top < 2400) {
-      addImg(im.currentSrc || im.src || im.getAttribute('data-src') || '');
-      const ss = im.getAttribute('srcset') || '';
-      ss.split(',').forEach((part) => addImg(part.trim().split(' ')[0]));
+  // 1) Structured page data for THIS product: walk gbProductDetail /
+  // productIntroData, collecting gallery arrays (detail_image etc.).
+  const galleryKeys = /^(detail_image|detail_images|goods_imgs|product_imgs|image_list|images|imgs|origin_image|original_img|goods_img|image_url|img_url|main_image)$/i;
+  const walk = (node, depth) => {
+    if (!node || depth > 8 || imgMap.size >= 12) return;
+    if (Array.isArray(node)) { node.forEach((n) => walk(n, depth + 1)); return; }
+    if (typeof node === 'object') {
+      const nid = String(node.goods_id || node.goodsId || '');
+      if (nid && gid && nid !== gid) return; // recommended/other product
+      Object.keys(node).forEach((k) => {
+        const v = node[k];
+        if (galleryKeys.test(k)) {
+          if (typeof v === 'string') addImg(v);
+          else walk(v, depth + 1);
+        } else if (v && typeof v === 'object') walk(v, depth + 1);
+      });
     }
+  };
+  try { walk(window.gbProductDetail, 0); } catch (_) {}
+  try { walk(window.productIntroData, 0); } catch (_) {}
+  // 2) detail_image arrays embedded in script text.
+  const segRe = /"detail_images?"\s*:\s*\[([\s\S]{0,8000}?)\]/g;
+  let seg;
+  while ((seg = segRe.exec(html)) !== null && imgMap.size < 12) {
+    const urlRe = /https?:\\?\/\\?\/[^"'\s]+?\.(?:jpe?g|png|webp)/gi;
+    let um;
+    while ((um = urlRe.exec(seg[1])) !== null) addImg(um[0]);
+  }
+  // 3) DOM gallery only (carousel/swiper/thumbnails near top), largest
+  // srcset entry per img — never every variant.
+  const gallerySels = '[class*="swiper"] img,[class*="carousel"] img,[class*="product-intro"] img,[class*="main-image"] img,[class*="thumbnail"] img,[class*="gallery"] img';
+  document.querySelectorAll(gallerySels).forEach((im) => {
+    const r = im.getBoundingClientRect();
+    if (r.top > 2400) return;
+    let best = im.currentSrc || im.src || im.getAttribute('data-src') || '';
+    const ss = im.getAttribute('srcset') || '';
+    ss.split(',').forEach((part) => {
+      const u = part.trim().split(' ')[0];
+      if (u && imgScore(u) > imgScore(best)) best = u;
+    });
+    addImg(best);
   });
-  const imgRe = /"(?:goods_img|original_img|image_url)"\s*:\s*"([^"]+)"/g;
-  let im2; while ((im2 = imgRe.exec(html)) !== null && imgSet.length < 12) addImg(im2[1].replace(/\\\//g, '/'));
+  const imgSet = Array.from(imgMap.values()).slice(0, 12);
   const bodyText = document.body ? document.body.innerText.slice(0, 4000) : '';
   const challenge = /risk\/challenge|captcha_type/.test(url) ||
     (/slide to verify|verify you are human|are you a robot|verification failed/i.test(bodyText) && !title);

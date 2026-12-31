@@ -2174,10 +2174,10 @@ class _HomePageState extends State<HomePage> {
         (d['priceSar'] as num),
         sizes: sizes.isEmpty ? const ['S', 'M', 'L', 'XL', '2XL'] : sizes,
         colors: colors,
-        images: ((d['images'] as List?) ?? const [])
+        images: dedupeImages(((d['images'] as List?) ?? const [])
             .map((e) => '$e')
             .where((e) => e.startsWith('http'))
-            .toList(),
+            .toList()),
       );
       if (!mounted) return;
       Navigator.push(context,
@@ -2731,20 +2731,28 @@ class _SizeCell extends StatelessWidget {
 
 /// Dedupe same image in different size variants (SHEIN CDN serves
 /// _thumbnail / _405x552 / query-sized copies of one photo).
+String imageIdentityKey(String u) {
+  var k = u.split('?').first.toLowerCase();
+  k = k.replaceFirst(RegExp(r'^https?://[^/]+'), '');
+  k = k.replaceAll(
+      RegExp(r'_(thumbnail|square|crop|small|medium|large)[^/]*?(?=\.[a-z]+$)'),
+      '');
+  k = k.replaceAll(RegExp(r'_\d+x\d+(?=\.[a-z]+$)'), '');
+  k = k.replaceAll(RegExp(r'-\d+x\d+(?=\.[a-z]+$)'), '');
+  return k;
+}
+
 List<String> dedupeImages(List<String> imgs) {
-  String key(String u) {
-    var k = u.split('?').first.toLowerCase();
-    k = k.replaceAll(RegExp(r'_(thumbnail|small|medium|large|\d+x\d+|crop[^/]*)'), '');
-    k = k.replaceAll(RegExp(r'/(thumbnail|small|medium)/'), '/');
-    return k;
+  int score(String u) {
+    final m = RegExp(r'(\d{3,4})x(\d{3,4})').firstMatch(u);
+    return (m == null ? 900 : int.parse(m.group(1)!)) -
+        (RegExp(r'_(thumbnail|square|crop)').hasMatch(u) ? 50 : 0);
   }
-  int score(String u) =>
-      (u.contains('thumbnail') ? -10 : 0) + (u.contains('_405') ? -5 : 0) + u.length ~/ 50;
   final best = <String, String>{};
   final order = <String>[];
   for (final u in imgs) {
     if (u.isEmpty) continue;
-    final k = key(u);
+    final k = imageIdentityKey(u);
     if (!best.containsKey(k)) { best[k] = u; order.add(k); }
     else if (score(u) > score(best[k]!)) best[k] = u;
   }
