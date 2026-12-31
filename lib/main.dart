@@ -43,6 +43,7 @@ class Product {
   final String id, name, desc, image;
   final num priceSar;
   final List<String> sizes, colors, images;
+  final List<Map<String, String>> colorOptions;
   final num? oldPriceSar;
   final double rating;
   final int reviews;
@@ -55,6 +56,7 @@ class Product {
     this.priceSar, {
     this.sizes = const ['S', 'M', 'L', 'XL', '2XL'],
     this.colors = const [],
+    this.colorOptions = const [],
     this.images = const [],
     this.oldPriceSar,
     this.rating = 4.8,
@@ -629,7 +631,7 @@ Widget emptyState(IconData icon, String title, String sub) => Center(
 class Store extends ChangeNotifier {
   SharedPreferences? _p;
   String name = '', email = '', phone = '';
-  String address = '', city = 'أم درمان';
+  String address = '', city = '', district = '', street = '', landmark = '';
   double? lat, lng;
   Map<String, String> sizes = {'عباية': 'M', 'فستان': 'L', 'حذاء': '39'};
   bool loggedIn = false;
@@ -649,7 +651,10 @@ class Store extends ChangeNotifier {
     address = _p!.getString('address') ?? '';
     lat = _p!.getDouble('lat');
     lng = _p!.getDouble('lng');
-    city = _p!.getString('city') ?? 'أم درمان';
+    city = _p!.getString('city') ?? '';
+    district = _p!.getString('district') ?? '';
+    street = _p!.getString('street') ?? '';
+    landmark = _p!.getString('landmark') ?? '';
     final sz = _p!.getString('sizes');
     if (sz != null) sizes = (jsonDecode(sz) as Map).cast<String, String>();
     loggedIn = _p!.getBool('loggedIn') ?? false;
@@ -671,6 +676,9 @@ class Store extends ChangeNotifier {
     if (lat != null) await _p!.setDouble('lat', lat!);
     if (lng != null) await _p!.setDouble('lng', lng!);
     await _p!.setString('city', city);
+    await _p!.setString('district', district);
+    await _p!.setString('street', street);
+    await _p!.setString('landmark', landmark);
     await _p!.setString('sizes', jsonEncode(sizes));
     await _p!.setBool('loggedIn', loggedIn);
     await _p!.setInt('points', points);
@@ -688,8 +696,23 @@ class Store extends ChangeNotifier {
   double get totalSar => cartSar + shipSar + serviceSar - discountSar;
   int get totalSdg => (totalSar * rate).round();
 
-  void addToCart(Product p, String size) {
-    final i = cart.indexWhere((e) => e['id'] == p.id && e['size'] == size);
+  bool get validPhone => RegExp(
+          r'^\+(249\d{9}|966\d{9}|974\d{8}|971\d{9}|965\d{8}|968\d{8}|973\d{8})$')
+      .hasMatch(phone.replaceAll(RegExp(r'[\s-]'), ''));
+  String get composedAddress => [
+        city, district, street,
+        if (landmark.isNotEmpty) 'أقرب علامة: $landmark',
+      ].where((e) => e.trim().isNotEmpty).join('، ');
+  List<String> get missingCheckout => [
+        if (city.trim().isEmpty) 'المدينة',
+        if (district.trim().isEmpty) 'الحي',
+        if (street.trim().isEmpty) 'الشارع ورقم البيت',
+        if (landmark.trim().isEmpty) 'أقرب علامة',
+        if (!validPhone) 'رقم تلفون صحيح بمفتاح الدولة',
+      ];
+
+  void addToCart(Product p, String size, {String color = '', String colorImage = ''}) {
+    final i = cart.indexWhere((e) => e['id'] == p.id && e['size'] == size && (e['color'] ?? '') == color);
     if (i >= 0) {
       cart[i]['qty'] = (cart[i]['qty'] as int) + 1;
     } else {
@@ -703,6 +726,8 @@ class Store extends ChangeNotifier {
         'images': p.images,
         'priceSar': p.priceSar,
         'size': size,
+        'color': color,
+        'colorImage': colorImage,
         'qty': 1,
       });
     }
@@ -721,7 +746,7 @@ class Store extends ChangeNotifier {
       };
       try {
         await client.from('profiles').upsert({
-          ...base, 'address': address, 'city': city, 'sizes': sizes,
+          ...base, 'address': composedAddress, 'city': city, 'sizes': sizes,
         });
       } catch (_) {
         await client.from('profiles').upsert(base);
@@ -887,7 +912,7 @@ class Store extends ChangeNotifier {
       'no': 1043 + orders.length,
       'items': cart
           .map((e) =>
-              '${e['name']}، مقاس ${e['size']}، العدد ${e['qty']}${'${e['url'] ?? ''}'.isNotEmpty ? '، رابط شي إن: ${e['url']}' : ''}')
+              '${e['name']}، مقاس ${e['size']}${'${e['color'] ?? ''}'.isNotEmpty ? '، اللون ${e['color']}' : ''}، العدد ${e['qty']}${'${e['url'] ?? ''}'.isNotEmpty ? '، رابط شي إن: ${e['url']}' : ''}')
           .join(' و'),
       'totalSdg': totalSdg,
       'itemsData': cart.map((e) => Map<String, dynamic>.from(e)).toList(),
@@ -895,6 +920,8 @@ class Store extends ChangeNotifier {
       'stage': 0,
       'notice': noticePath,
       'date': DateTime.now().toIso8601String(),
+      'deliveryAddress': composedAddress,
+      'phone': phone,
     };
     orders.insert(0, order);
     final usedCoupon = coupon;
@@ -936,8 +963,8 @@ class Store extends ChangeNotifier {
           'customer_name': name,
           'customer_phone': phone,
           'customer_email': email,
-          'delivery_address': '$city، $address${lat != null ? ' (https://maps.google.com/?q=$lat,$lng)' : ''}',
-          'items': order['items'],
+          'delivery_address': '$composedAddress${lat != null ? ' (https://maps.google.com/?q=$lat,$lng)' : ''}',
+          'items': order['itemsData'],
           'total_sdg': order['totalSdg'],
           'coupon_code': usedCoupon,
           'status': order['status'],
@@ -2164,6 +2191,14 @@ class _HomePageState extends State<HomePage> {
       if (d == null) throw Exception('not_resolved');
       final sizes = (d['sizes'] as List?)?.cast<String>() ?? <String>[];
       final colors = (d['colors'] as List?)?.cast<String>() ?? <String>[];
+      final colorOptions = ((d['colorOptions'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => {
+                'name': '${e['name'] ?? ''}',
+                'image': '${e['image'] ?? ''}',
+              })
+          .where((e) => e['name']!.isNotEmpty)
+          .toList();
       final product = Product(
         'shein-${d['goodsId'] ?? t}',
         '${d['title']}',
@@ -2174,6 +2209,7 @@ class _HomePageState extends State<HomePage> {
         (d['priceSar'] as num),
         sizes: sizes.isEmpty ? const ['S', 'M', 'L', 'XL', '2XL'] : sizes,
         colors: colors,
+        colorOptions: colorOptions,
         images: dedupeImages(((d['images'] as List?) ?? const [])
             .map((e) => '$e')
             .where((e) => e.startsWith('http'))
@@ -2824,6 +2860,7 @@ class ProductPage extends StatefulWidget {
 }
 
 class _ProductPageState extends State<ProductPage> {
+  Map<String, String>? selectedColor;
   late String size = widget.product.sizes.contains('M')
       ? 'M'
       : widget.product.sizes.first;
@@ -2998,6 +3035,77 @@ class _ProductPageState extends State<ProductPage> {
                         style: const TextStyle(
                             color: muted, height: 1.75, fontSize: 15.5)),
                     const SizedBox(height: 22),
+                    if (p.colorOptions.isNotEmpty) ...[
+                      Row(children: [
+                        Text('اللون', style: head(21, plum)),
+                        const SizedBox(width: 8),
+                        if (selectedColor != null)
+                          Text(selectedColor!['name']!,
+                              style: const TextStyle(
+                                  color: muted, fontWeight: FontWeight.w700))
+                        else
+                          const Text('اختاري اللون أولاً',
+                              style: TextStyle(
+                                  color: terracotta,
+                                  fontWeight: FontWeight.w700)),
+                      ]),
+                      const SizedBox(height: 12),
+                      Wrap(spacing: 10, runSpacing: 10, children: [
+                        for (final c in p.colorOptions)
+                          Pressable(
+                            onTap: () => setState(() => selectedColor = c),
+                            child: Column(mainAxisSize: MainAxisSize.min,
+                                children: [
+                              AnimatedContainer(
+                                duration: const Duration(milliseconds: 240),
+                                width: 56, height: 56,
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(16),
+                                  border: Border.all(
+                                      color: selectedColor == c
+                                          ? plum
+                                          : line,
+                                      width: selectedColor == c ? 2.6 : 1),
+                                  boxShadow: selectedColor == c
+                                      ? const [BoxShadow(
+                                          color: Color(0x335C2440),
+                                          blurRadius: 12,
+                                          offset: Offset(0, 5))]
+                                      : null,
+                                ),
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(14),
+                                  child: (c['image'] ?? '').isNotEmpty
+                                      ? Image.network(c['image']!,
+                                          fit: BoxFit.cover,
+                                          errorBuilder: (_, _, _) =>
+                                              const Icon(Icons.palette_outlined,
+                                                  color: plum))
+                                      : const Icon(Icons.palette_outlined,
+                                          color: plum),
+                                ),
+                              ),
+                              const SizedBox(height: 5),
+                              SizedBox(
+                                width: 64,
+                                child: Text(c['name']!,
+                                    textAlign: TextAlign.center,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: selectedColor == c
+                                            ? FontWeight.w800
+                                            : FontWeight.w500,
+                                        color: selectedColor == c
+                                            ? plum
+                                            : muted)),
+                              ),
+                            ]),
+                          ),
+                      ]),
+                      const SizedBox(height: 22),
+                    ],
                     Row(children: [
                       Text('المقاس', style: head(21, plum)),
                       const Spacer(),
@@ -3139,10 +3247,18 @@ class _ProductPageState extends State<ProductPage> {
                 child: GradientButton('أضيفي للسلة',
                     icon: Icons.shopping_bag_rounded,
                     onTap: () {
-                      for (var i = 0; i < qty; i++) {
-                        store.addToCart(p, size);
+                      if (p.colorOptions.isNotEmpty &&
+                          selectedColor == null) {
+                        snack(context, 'اختاري اللون أولاً قبل الإضافة للسلة');
+                        return;
                       }
-                      snack(context, 'أُضيفت إلى سلتك، مقاس $size');
+                      for (var i = 0; i < qty; i++) {
+                        store.addToCart(p, size,
+                            color: selectedColor?['name'] ?? '',
+                            colorImage: selectedColor?['image'] ?? '');
+                      }
+                      snack(context,
+                          'أُضيفت إلى سلتك، مقاس $size${selectedColor == null ? '' : '، اللون ${selectedColor!['name']}'}');
                       Navigator.pop(context);
                     }),
               ),
@@ -3216,7 +3332,7 @@ class _CartPageState extends State<CartPage> {
                                 ),
                         ),
                         title: Text(
-                          '${store.cart[i]['name']}، مقاس ${store.cart[i]['size']}',
+                          '${store.cart[i]['name']}، مقاس ${store.cart[i]['size']}${'${store.cart[i]['color'] ?? ''}'.isNotEmpty ? '، اللون ${store.cart[i]['color']}' : ''}',
                           style: const TextStyle(fontWeight: FontWeight.w700),
                         ),
                         subtitle: Row(children: [
@@ -3610,10 +3726,73 @@ class _PaymentPageState extends State<PaymentPage> {
             ),
           ],
           const SizedBox(height: 18),
+          AnimatedBuilder(
+            animation: store,
+            builder: (_, _) {
+              final missing = store.missingCheckout;
+              return Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: missing.isEmpty
+                      ? const Color(0xFFE7F4EA)
+                      : const Color(0xFFFFF3E0),
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: line),
+                ),
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                          missing.isEmpty
+                              ? 'عنوانك ورقمك كاملين'
+                              : 'قبل تأكيد الطلب كمّلي بيانات التوصيل',
+                          style: head(18, plum)),
+                      const SizedBox(height: 6),
+                      Text(
+                          missing.isEmpty
+                              ? '${store.composedAddress}\n${store.phone}'
+                              : 'الناقص: ${missing.join('، ')}',
+                          style: const TextStyle(height: 1.7)),
+                      if (missing.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        OutlinedButton.icon(
+                          onPressed: () async {
+                            if (store.validPhone) {
+                              await _editAddress(context);
+                            } else if (store.city.isNotEmpty &&
+                                store.district.isNotEmpty) {
+                              await _editProfile(context);
+                            } else {
+                              await _editAddress(context);
+                              if (context.mounted && !store.validPhone) {
+                                await _editProfile(context);
+                              }
+                            }
+                            if (mounted) setState(() {});
+                          },
+                          icon: const Icon(Icons.edit_location_alt_outlined),
+                          label: const Text('كمّلي بيانات التوصيل'),
+                          style: OutlinedButton.styleFrom(
+                              foregroundColor: plum,
+                              side: const BorderSide(color: plum),
+                              shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14))),
+                        ),
+                      ],
+                    ]),
+              );
+            },
+          ),
+          const SizedBox(height: 18),
           GradientButton('تأكيد الطلب',
               icon: Icons.check_circle_rounded,
               busy: busy,
               onTap: () async {
+                    if (store.missingCheckout.isNotEmpty) {
+                      snack(context,
+                          'كمّلي بيانات التوصيل أولاً: ${store.missingCheckout.join('، ')}');
+                      return;
+                    }
                     if (notice == null) {
                       snack(context, 'ارفعي إشعار التحويل أولاً');
                       return;
@@ -3736,14 +3915,20 @@ class OrderDetailPage extends StatelessWidget {
                 Text('${it['name']}', style: head(19, plum)),
                 const SizedBox(height: 6),
                 Text(
-                    'المقاس ${it['size']} · العدد ${it['qty']} · ${fmt((it['priceSar'] as num?) ?? 0)} ريالاً',
+                    'المقاس ${it['size']}${'${it['color'] ?? ''}'.isNotEmpty ? ' · اللون ${it['color']}' : ''} · العدد ${it['qty']} · ${fmt((it['priceSar'] as num?) ?? 0)} ريالاً',
                     style: const TextStyle(color: muted)),
               ]),
             ),
           ),
           const SizedBox(height: 14),
         ],
-        const SizedBox(height: 8),
+        if ('${order['deliveryAddress'] ?? ''}'.isNotEmpty) ...[
+          Text('عنوان التوصيل', style: head(20, plum)),
+          const SizedBox(height: 6),
+          Text('${order['deliveryAddress']}\n${order['phone'] ?? ''}',
+              style: const TextStyle(color: muted, height: 1.7)),
+          const SizedBox(height: 14),
+        ],
         Text('تتبع الطلب', style: head(20, plum)),
         const SizedBox(height: 10),
         for (var i = 0; i < _OrdersPageState.stages.length; i++)
@@ -4469,11 +4654,19 @@ Future<void> _editProfile(BuildContext context) async {
   await _editSheet(context, 'بياناتي', [
     _editField(n, 'الاسم الأول والأخير', Icons.person_outline,
         hint: 'مثال: فريدة محمد'),
-    _editField(ph, 'رقم التلفون', Icons.phone_outlined),
+    _editField(ph, 'رقم التلفون بمفتاح الدولة', Icons.phone_outlined, hint: 'مثال: +249912345678'),
   ], () {
     store.name = _normalizeName(n.text);
-    store.phone = ph.text.trim();
-  }, validate: () => _isFullName(n.text) ? null : _fullNameError);
+    store.phone = ph.text.replaceAll(RegExp(r'[\s-]'), '');
+  }, validate: () {
+    if (!_isFullName(n.text)) return _fullNameError;
+    final v = ph.text.replaceAll(RegExp(r'[\s-]'), '');
+    if (!RegExp(r'^\+(249\d{9}|966\d{9}|974\d{8}|971\d{9}|965\d{8}|968\d{8}|973\d{8})$')
+        .hasMatch(v)) {
+      return 'اكتبي رقم التلفون بمفتاح الدولة، مثال: +249912345678';
+    }
+    return null;
+  });
 }
 
 Future<void> _editAddress(BuildContext context) async {
@@ -4491,7 +4684,9 @@ class AddressPage extends StatefulWidget {
 
 class _AddressPageState extends State<AddressPage> {
   final cityC = TextEditingController(text: store.city);
-  final addrC = TextEditingController(text: store.address);
+  final districtC = TextEditingController(text: store.district);
+  final streetC = TextEditingController(text: store.street);
+  final landmarkC = TextEditingController(text: store.landmark);
   final mapC = MapController();
   LatLng pin = LatLng(store.lat ?? 15.6445, store.lng ?? 32.4777); // Omdurman
   bool locating = false;
@@ -4631,16 +4826,32 @@ class _AddressPageState extends State<AddressPage> {
                         borderRadius: BorderRadius.circular(16))),
               ),
               const SizedBox(height: 18),
-              _editField(cityC, 'المدينة', Icons.location_city_outlined),
-              _editField(addrC, 'الحي والشارع ورقم البيت وأقرب علامة',
-                  Icons.location_on_outlined),
+              _editField(cityC, 'المدينة *', Icons.location_city_outlined),
+              _editField(districtC, 'الحي *', Icons.home_work_outlined),
+              _editField(streetC, 'الشارع ورقم البيت *',
+                  Icons.signpost_outlined),
+              _editField(landmarkC, 'أقرب علامة مميزة *',
+                  Icons.flag_outlined),
               const SizedBox(height: 8),
               GradientButton('حفظ العنوان', icon: Icons.check_rounded,
                   onTap: () async {
+                final missing = [
+                  if (cityC.text.trim().isEmpty) 'المدينة',
+                  if (districtC.text.trim().isEmpty) 'الحي',
+                  if (streetC.text.trim().isEmpty) 'الشارع ورقم البيت',
+                  if (landmarkC.text.trim().isEmpty) 'أقرب علامة',
+                ];
+                if (missing.isNotEmpty) {
+                  snack(context, 'كمّلي: ${missing.join('، ')}');
+                  return;
+                }
                 pin = mapC.camera.center;
                 store
                   ..city = cityC.text.trim()
-                  ..address = addrC.text.trim()
+                  ..district = districtC.text.trim()
+                  ..street = streetC.text.trim()
+                  ..landmark = landmarkC.text.trim()
+                  ..address = store.composedAddress
                   ..lat = pin.latitude
                   ..lng = pin.longitude;
                 await store.save();

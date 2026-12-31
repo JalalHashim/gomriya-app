@@ -206,9 +206,62 @@ const _extractJs = r'''
       if (/^(XS|S|M|L|XL|2XL|3XL|4XL|5XL)$/.test(t)) sizeSet.add(t);
     });
   }
-  const colorSet = new Set();
-  const colorRe = /"color"\s*:\s*"([^"]{2,30})"/gi;
-  let cm; while ((cm = colorRe.exec(html)) !== null && colorSet.size < 8) colorSet.add(cm[1]);
+  // Real colour options with swatch images: structured sale-attr data
+  // first (attr_value_name + attr_value_image), DOM swatches second.
+  const colorMap = new Map();
+  const addColor = (name, img) => {
+    name = (name || '').trim();
+    if (!name || name.length > 40) return;
+    let u = (img || '').replace(/\\\//g, '/').trim();
+    if (u.startsWith('//')) u = 'https:' + u;
+    if (!/^https?:/.test(u)) u = '';
+    const prev = colorMap.get(name.toLowerCase());
+    if (!prev || (!prev.image && u)) {
+      colorMap.set(name.toLowerCase(), {name: name, image: u});
+    }
+  };
+  const walkColors = (node, depth) => {
+    if (!node || depth > 9 || colorMap.size >= 16) return;
+    if (Array.isArray(node)) { node.forEach((n) => walkColors(n, depth + 1)); return; }
+    if (typeof node === 'object') {
+      const attrName = String(node.attr_name || node.attrName || node.name || '');
+      const vals = node.attr_value_list || node.attrValueList || node.values;
+      if (/color|colour|اللون/i.test(attrName) && Array.isArray(vals)) {
+        vals.forEach((v) => {
+          if (v && typeof v === 'object') {
+            addColor(v.attr_value_name || v.attrValueName || v.name || v.value,
+              v.attr_value_image || v.attrValueImage || v.image_url ||
+              v.color_image || v.img_url || v.image || '');
+          }
+        });
+      }
+      // Single colour-value objects carrying their own swatch image.
+      if (node.attr_value_name && (node.attr_value_image || node.color_image)) {
+        addColor(node.attr_value_name, node.attr_value_image || node.color_image);
+      }
+      Object.values(node).forEach((v) => {
+        if (v && typeof v === 'object') walkColors(v, depth + 1);
+      });
+    }
+  };
+  try { walkColors(window.gbProductDetail, 0); } catch (_) {}
+  try { walkColors(window.productIntroData, 0); } catch (_) {}
+  if (colorMap.size === 0) {
+    document.querySelectorAll(
+      '[class*="color"] img,[class*="Color"] img,[class*="swatch"] img,[class*="attr"] img'
+    ).forEach((im) => {
+      const r = im.getBoundingClientRect();
+      if (r.top > 2400 || r.width > 160) return;
+      const name = im.getAttribute('alt') || im.getAttribute('title') ||
+        (im.closest('[title]') || {}).title || '';
+      addColor(name, im.currentSrc || im.src || im.getAttribute('data-src') || '');
+    });
+  }
+  if (colorMap.size === 0) {
+    const colorRe = /"color"\s*:\s*"([^"]{2,30})"/gi;
+    let cm; while ((cm = colorRe.exec(html)) !== null && colorMap.size < 8) addColor(cm[1], '');
+  }
+  const colorOptions = Array.from(colorMap.values());
   const url = location.href;
   const canonEl = document.querySelector('link[rel="canonical"]');
   const canonical = canonEl ? (canonEl.getAttribute('href') || '') : '';
@@ -303,7 +356,7 @@ const _extractJs = r'''
     (/slide to verify|verify you are human|are you a robot|verification failed/i.test(bodyText) && !title);
   return JSON.stringify({
     title: title, image: image, priceSar: parseFloat(price) || 0,
-    sizes: Array.from(sizeSet), colors: Array.from(colorSet),
+    sizes: Array.from(sizeSet), colors: colorOptions.map((c) => c.name), colorOptions: colorOptions,
     goodsId: gid, url: url, canonical: canonical, challenge: challenge, images: imgSet.slice(0, 12),
     candidates: cand.slice(0, 20)
   });
