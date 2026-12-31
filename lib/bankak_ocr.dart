@@ -7,8 +7,10 @@ Future<Map<String, dynamic>> readBankakNotice(String path) async {
   try {
     final result = await recognizer.processImage(InputImage.fromFilePath(path));
     return parseBankakText(result.text);
+  } catch (_) {
+    return parseBankakText('');
   } finally {
-    await recognizer.close();
+    try { await recognizer.close(); } catch (_) {}
   }
 }
 
