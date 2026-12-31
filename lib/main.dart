@@ -1159,6 +1159,16 @@ class SplashPage extends StatefulWidget {
 
 class _SplashPageState extends State<SplashPage>
     with SingleTickerProviderStateMixin {
+  static const _splashImages = [
+    'assets/images/splash-hero.webp',
+    'assets/images/splash-nile.webp',
+    'assets/images/splash-market.webp',
+    'assets/images/splash-palms.webp',
+  ];
+  // Rotates every launch.
+  static final int _splashIndex =
+      DateTime.now().millisecondsSinceEpoch % _splashImages.length;
+
   late final AnimationController _c;
   @override
   void initState() {
@@ -1209,7 +1219,7 @@ class _SplashPageState extends State<SplashPage>
               child: child,
             ),
             child: Image.asset(
-              'assets/images/splash-hero.webp',
+              _splashImages[_splashIndex],
               fit: BoxFit.cover,
             ),
           ),
