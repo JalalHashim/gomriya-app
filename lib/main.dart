@@ -649,6 +649,7 @@ class Store extends ChangeNotifier {
             : '',
         'name': p.name,
         'image': p.image,
+        'images': p.images,
         'priceSar': p.priceSar,
         'size': size,
         'qty': 1,
@@ -838,6 +839,7 @@ class Store extends ChangeNotifier {
               '${e['name']}، مقاس ${e['size']}، العدد ${e['qty']}${'${e['url'] ?? ''}'.isNotEmpty ? '، رابط شي إن: ${e['url']}' : ''}')
           .join(' و'),
       'totalSdg': totalSdg,
+      'itemsData': cart.map((e) => Map<String, dynamic>.from(e)).toList(),
       'status': 'بانتظار تأكيد الدفع',
       'stage': 0,
       'notice': noticePath,
@@ -3384,6 +3386,85 @@ class _PaymentPageState extends State<PaymentPage> {
   );
 }
 
+class OrderDetailPage extends StatelessWidget {
+  final Map<String, dynamic> order;
+  const OrderDetailPage({super.key, required this.order});
+  @override
+  Widget build(BuildContext context) {
+    final items = ((order['itemsData'] as List?) ?? const [])
+        .whereType<Map>()
+        .toList();
+    return Scaffold(
+      appBar: AppBar(title: Text('طلب رقم ${order['no']}', style: head(24, plum))),
+      body: ListView(padding: const EdgeInsets.all(20), children: [
+        Text('${order['status']}',
+            style: const TextStyle(color: gold, fontWeight: FontWeight.w800, fontSize: 16)),
+        const SizedBox(height: 6),
+        Text('المجموع: ${fmt((order['totalSdg'] as num?) ?? 0)} جنيه',
+            style: const TextStyle(color: muted)),
+        const SizedBox(height: 18),
+        if (items.isEmpty)
+          Text('${order['items']}', style: const TextStyle(height: 1.7)),
+        for (final it in items) ...[
+          Card(
+            elevation: 0,
+            color: Colors.white,
+            shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(22),
+                side: const BorderSide(color: line)),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Builder(builder: (_) {
+                  final imgs = ((it['images'] as List?) ?? const [])
+                      .map((e) => '$e')
+                      .where((e) => e.startsWith('http'))
+                      .toList();
+                  final all = imgs.isNotEmpty
+                      ? imgs
+                      : ['${it['image'] ?? ''}'];
+                  return SizedBox(
+                    height: 260,
+                    child: PageView.builder(
+                      itemCount: all.length,
+                      itemBuilder: (_, i) => ClipRRect(
+                        borderRadius: BorderRadius.circular(18),
+                        child: all[i].startsWith('http')
+                            ? Image.network(all[i], fit: BoxFit.cover)
+                            : Image.asset(all[i], fit: BoxFit.cover),
+                      ),
+                    ),
+                  );
+                }),
+                const SizedBox(height: 14),
+                Text('${it['name']}', style: head(19, plum)),
+                const SizedBox(height: 6),
+                Text(
+                    'المقاس ${it['size']} · العدد ${it['qty']} · ${fmt((it['priceSar'] as num?) ?? 0)} ريالاً',
+                    style: const TextStyle(color: muted)),
+              ]),
+            ),
+          ),
+          const SizedBox(height: 14),
+        ],
+        const SizedBox(height: 8),
+        Text('تتبع الطلب', style: head(20, plum)),
+        const SizedBox(height: 10),
+        for (var i = 0; i < _OrdersPageState.stages.length; i++)
+          ListTile(
+            leading: Icon(
+                i < ((order['stage'] as int?) ?? 0)
+                    ? Icons.check_circle_rounded
+                    : Icons.radio_button_unchecked_rounded,
+                color: i < ((order['stage'] as int?) ?? 0) ? gold : muted),
+            title: Text(_OrdersPageState.stages[i].$1),
+            subtitle: Text(_OrdersPageState.stages[i].$2),
+          ),
+      ]),
+    );
+  }
+}
+
 class OrdersPage extends StatefulWidget {
   const OrdersPage({super.key});
   @override
@@ -3450,6 +3531,10 @@ class _OrdersPageState extends State<OrdersPage> {
                         side: const BorderSide(color: line),
                       ),
                       child: ListTile(
+                        onTap: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                                builder: (_) => OrderDetailPage(order: o))),
                         title: Text(
                           'طلب رقم ${o['no']}',
                           style: const TextStyle(fontWeight: FontWeight.w700),
