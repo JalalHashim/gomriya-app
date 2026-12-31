@@ -3730,7 +3730,7 @@ class _PaymentPageState extends State<PaymentPage> {
                 color: Colors.white, borderRadius: BorderRadius.circular(18),
                 border: Border.all(color: line)),
               child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                Text('قرينا من الإشعار', style: head(19, plum)),
+                Text('تم تحميل الصورة', style: head(19, plum)),
                 const SizedBox(height: 8),
                 Text('المبلغ: ${ocr!['bankak_amount'] == null ? 'غير واضح' : '${fmt(ocr!['bankak_amount'] as num)} جنيه'}'),
                 Text('رقم العملية: ${'${ocr!['bankak_trx_id']}'.isEmpty ? 'غير واضح' : ocr!['bankak_trx_id']}'),
