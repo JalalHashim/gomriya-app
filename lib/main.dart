@@ -690,9 +690,14 @@ class Store extends ChangeNotifier {
 
   double get cartSar =>
       cart.fold(0, (a, e) => a + (e['priceSar'] as num) * (e['qty'] as num));
-  double get shipSar => cart.isEmpty ? 0 : (coupon == 'FREE300' && cartSar >= 300 ? 0 : 24);
+  double get shipSar => cart.isEmpty || tierIndex >= 3 ? 0 : (coupon == 'FREE300' && cartSar >= 300 ? 0 : 24);
   double get serviceSar => cartSar * servicePct;
-  double get discountSar => coupon == 'GMR15' ? cartSar * 0.15 : coupon == 'BDAY20' ? cartSar * 0.20 : coupon == 'PTS10' ? cartSar * 0.10 : 0;
+  static const couponPct = {
+    'GMR15': 15, 'BDAY20': 20, 'PTS10': 10,
+    'WHEEL5': 5, 'WHEEL10': 10, 'WHEEL15': 15, 'WHEEL20': 20,
+    'TIER10': 10, 'TIER15': 15, 'TIER20': 20,
+  };
+  double get discountSar => cartSar * (couponPct[coupon] ?? 0) / 100;
   double get totalSar => cartSar + shipSar + serviceSar - discountSar;
   int get totalSdg => (totalSar * rate).round();
 
@@ -710,6 +715,103 @@ class Store extends ChangeNotifier {
         if (landmark.trim().isEmpty) 'أقرب علامة',
         if (!validPhone) 'رقم تلفون صحيح بمفتاح الدولة',
       ];
+  // Membership tiers: points OR completed orders, whichever reaches first.
+  static const tierNames = ['برونزية', 'فضية', 'ذهبية', 'قُمرية'];
+  static const tierPoints = [0, 500, 1500, 3000];
+  static const tierOrders = [0, 3, 8, 15];
+  int get tierIndex {
+    var t = 0;
+    for (var i = 1; i < 4; i++) {
+      if (points >= tierPoints[i] || orders.length >= tierOrders[i]) t = i;
+    }
+    return t;
+  }
+  String get tierName => tierNames[tierIndex];
+  int get pointsMultiplier => tierIndex >= 2 ? 2 : 1;
+  double get tierProgress {
+    if (tierIndex >= 3) return 1;
+    final next = tierIndex + 1;
+    final byPoints = points / tierPoints[next];
+    final byOrders = orders.length / tierOrders[next];
+    return (byPoints > byOrders ? byPoints : byOrders).clamp(0.0, 1.0);
+  }
+  String get tierBenefit => switch (tierIndex) {
+        0 => 'كوبونات العجلة اليومية ونقاط على كل طلب',
+        1 => 'كوبون عضوية 10% ومزايا البرونزية',
+        2 => 'نقاط مضاعفة وكوبون عضوية 15%',
+        _ => 'شحن مجاني دائماً، نقاط مضاعفة وكوبون 20%',
+      };
+
+  Future<String?> claimTierCoupon() async {
+    if (tierIndex == 0) return 'وصلي للفضية عشان يفتح كوبون العضوية';
+    final code = tierIndex == 1 ? 'TIER10' : tierIndex == 2 ? 'TIER15' : 'TIER20';
+    try {
+      final client = Supabase.instance.client;
+      final uid = client.auth.currentUser?.id;
+      if (uid != null) {
+        final existing = await client.from('coupons').select()
+            .eq('user_id', uid).eq('code', code).maybeSingle();
+        if (existing != null && existing['used'] == true) {
+          return 'كوبون عضويتك استُعمل من قبل';
+        }
+        if (existing == null) {
+          await client.from('coupons').insert({
+            'user_id': uid, 'code': code, 'title': 'عضوية $tierName',
+            'percent': couponPct[code],
+            'expires_at': DateTime.now().add(const Duration(days: 60))
+                .toIso8601String(),
+          });
+        }
+      }
+    } catch (_) {}
+    coupon = code;
+    await save();
+    return null;
+  }
+
+  /// Wheel probabilities: admin-controlled via app_config, safe defaults.
+  Future<Map<String, int>> wheelWeights() async {
+    const defaults = {'WHEEL5': 45, 'WHEEL10': 30, 'WHEEL15': 12,
+      'WHEEL20': 3, 'FREE300': 5, 'NONE': 5};
+    try {
+      final row = await Supabase.instance.client
+          .from('app_config').select().eq('id', 1).maybeSingle();
+      final w = row?['wheel'];
+      if (w is Map && w.isNotEmpty) {
+        return w.map((k, v) => MapEntry('$k', (v as num).toInt()));
+      }
+    } catch (_) {}
+    return defaults;
+  }
+
+  Future<String> spinWheel() async {
+    final weights = await wheelWeights();
+    final total = weights.values.fold(0, (a, b) => a + b);
+    var roll = DateTime.now().microsecondsSinceEpoch % (total == 0 ? 1 : total);
+    var result = 'NONE';
+    for (final e in weights.entries) {
+      if (roll < e.value) { result = e.key; break; }
+      roll -= e.value;
+    }
+    if (result != 'NONE') {
+      try {
+        final client = Supabase.instance.client;
+        final uid = client.auth.currentUser?.id;
+        if (uid != null) {
+          await client.from('coupons').insert({
+            'user_id': uid, 'code': result, 'title': 'عجلة قُمرية',
+            'percent': couponPct[result] ?? 0,
+            'expires_at': DateTime.now().add(const Duration(days: 7))
+                .toIso8601String(),
+          });
+        }
+      } catch (_) {}
+      coupon = result;
+      await save();
+    }
+    return result;
+  }
+
 
   void addToCart(Product p, String size, {String color = '', String colorImage = ''}) {
     final i = cart.indexWhere((e) => e['id'] == p.id && e['size'] == size && (e['color'] ?? '') == color);
@@ -833,7 +935,7 @@ class Store extends ChangeNotifier {
 
   /// Validate against DB: exists for this customer, unused, unexpired.
   Future<String?> validateCoupon(String code) async {
-    if (!couponDefs.containsKey(code)) return 'هذا الكوبون غير صالح';
+    if (!couponDefs.containsKey(code) && !couponPct.containsKey(code)) return 'هذا الكوبون غير صالح';
     try {
       final client = Supabase.instance.client;
       final uid = client.auth.currentUser?.id;
@@ -927,7 +1029,7 @@ class Store extends ChangeNotifier {
     };
     orders.insert(0, order);
     final usedCoupon = coupon;
-    final earned = (totalSar / 2).round();
+    final earned = (totalSar / 2).round() * pointsMultiplier;
     points += earned;
     order['coupon'] = usedCoupon;
     order['pointsEarned'] = earned;
@@ -2087,45 +2189,99 @@ class _HomePageState extends State<HomePage> {
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(_calcLeft);
     });
-    WidgetsBinding.instance.addPostFrameCallback((_) => _welcomePopup());
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await _tierUpgradePopup();
+      _welcomePopup();
+    });
+  }
+
+  Future<void> _tierUpgradePopup() async {
+    final prefs = await SharedPreferences.getInstance();
+    final last = prefs.getInt('lastTier') ?? store.tierIndex;
+    await prefs.setInt('lastTier', store.tierIndex);
+    if (store.tierIndex <= last || !mounted) return;
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          const AnimatedDove(size: 96, flying: true),
+          Text('مبروك! بقيتي عضوية ${store.tierName}',
+              textAlign: TextAlign.center, style: head(23, plum)),
+          const SizedBox(height: 8),
+          Text(store.tierBenefit,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: muted, height: 1.6)),
+          const SizedBox(height: 18),
+          GradientButton('استعملي كوبون العضوية',
+              icon: Icons.workspace_premium_rounded, onTap: () async {
+            final err = await store.claimTierCoupon();
+            if (ctx.mounted) Navigator.pop(ctx);
+            if (mounted) {
+              snack(context, err ?? 'طُبّق كوبون عضويتك على سلتك');
+            }
+          }),
+        ]),
+      ),
+    );
   }
 
   Future<void> _welcomePopup() async {
     final prefs = await SharedPreferences.getInstance();
-    final today = 'welcome-$_daySeed';
-    if (prefs.getString('welcomeShown') == today || !mounted) return;
-    await prefs.setString('welcomeShown', today);
+    final today = 'wheel-$_daySeed';
+    if (prefs.getString('wheelShown') == today || !mounted) return;
+    await prefs.setString('wheelShown', today);
     if (!mounted) return;
+    var spinning = false;
+    String? result;
     showGeneralDialog(
       context: context,
       barrierDismissible: true,
-      barrierLabel: 'عرض اليوم',
+      barrierLabel: 'عجلة قُمرية',
       transitionDuration: const Duration(milliseconds: 450),
       transitionBuilder: (_, anim, _, child) => ScaleTransition(
         scale: CurvedAnimation(parent: anim, curve: Curves.easeOutBack),
         child: FadeTransition(opacity: anim, child: child),
       ),
-      pageBuilder: (ctx, _, _) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
-        content: Column(mainAxisSize: MainAxisSize.min, children: [
-          const AnimatedDove(size: 96, flying: true),
-          Text('عجلة قُمرية لليوم', style: head(24, plum)),
-          const SizedBox(height: 8),
-          const Text('خصمك الترحيبي 15% جاهز، وتشكيلة اليوم بتنتهي الليلة. باقي قطع محدودة من كل موديل!',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: muted, height: 1.6)),
-          const SizedBox(height: 18),
-          GradientButton('استعملي كوبون GMR15',
-              icon: Icons.card_giftcard_rounded, onTap: () {
-            store.coupon = 'GMR15';
-            store.save();
-            Navigator.pop(ctx);
-            snack(context, 'طُبّق كوبون GMR15، خصم 15% على طلبك');
-          }),
-          TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('أتصفح أولاً')),
-        ]),
+      pageBuilder: (ctx, _, _) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+          content: Column(mainAxisSize: MainAxisSize.min, children: [
+            AnimatedRotation(
+              turns: spinning ? 6 : 0,
+              duration: const Duration(milliseconds: 2200),
+              curve: Curves.easeOutCubic,
+              child: const AnimatedDove(size: 96, flying: true),
+            ),
+            Text('عجلة قُمرية لليوم', style: head(24, plum)),
+            const SizedBox(height: 8),
+            Text(
+                result == null
+                    ? 'لفّي العجلة مرة واحدة اليوم واربحي كوبون حقيقي يطبق على طلبك.'
+                    : result == 'NONE'
+                        ? 'حظك بكرة أحلى، العجلة بترجع كل يوم.'
+                        : 'مبروك! ربحتي كوبون $result وطبقناه على سلتك.',
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: muted, height: 1.6)),
+            const SizedBox(height: 18),
+            if (result == null)
+              GradientButton(spinning ? 'العجلة بتلف...' : 'لفّي العجلة',
+                  icon: Icons.casino_rounded, onTap: () async {
+                if (spinning) return;
+                setDlg(() => spinning = true);
+                final r = await store.spinWheel();
+                await Future.delayed(const Duration(milliseconds: 2200));
+                if (ctx.mounted) setDlg(() { spinning = false; result = r; });
+              })
+            else
+              GradientButton('تمام، نبدأ التسوق',
+                  icon: Icons.shopping_bag_rounded,
+                  onTap: () => Navigator.pop(ctx)),
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('أتصفح أولاً')),
+          ]),
+        ),
       ),
     );
   }
@@ -4254,6 +4410,70 @@ class AccountPage extends StatelessWidget {
                     ),
                   ),
                 ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+              child: Container(
+                padding: const EdgeInsets.all(18),
+                decoration: BoxDecoration(
+                  gradient: plumGradient,
+                  borderRadius: BorderRadius.circular(22),
+                ),
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(children: [
+                        const Icon(Icons.workspace_premium_rounded,
+                            color: Color(0xFFE3B86B), size: 28),
+                        const SizedBox(width: 10),
+                        Text('عضويتك ${store.tierName}',
+                            style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 19,
+                                fontWeight: FontWeight.w800)),
+                        const Spacer(),
+                        Text('${fmt(store.points)} نقطة',
+                            style: const TextStyle(color: Color(0xFFFFE9D6))),
+                      ]),
+                      const SizedBox(height: 8),
+                      Text(store.tierBenefit,
+                          style: const TextStyle(
+                              color: Color(0xFFF3D9E4), height: 1.6)),
+                      const SizedBox(height: 12),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(99),
+                        child: LinearProgressIndicator(
+                          value: store.tierProgress,
+                          minHeight: 9,
+                          backgroundColor: const Color(0x33FFFFFF),
+                          color: const Color(0xFFE3B86B),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                          store.tierIndex >= 3
+                              ? 'وصلتي أعلى عضوية في قُمرية'
+                              : 'باقي ليك ${Store.tierPoints[store.tierIndex + 1] - store.points} نقطة أو ${Store.tierOrders[store.tierIndex + 1] - store.orders.length} طلبات لعضوية ${Store.tierNames[store.tierIndex + 1]}',
+                          style: const TextStyle(
+                              color: Color(0xFFFFE9D6), fontSize: 13)),
+                      if (store.tierIndex > 0) ...[
+                        const SizedBox(height: 12),
+                        OutlinedButton(
+                          onPressed: () async {
+                            final err = await store.claimTierCoupon();
+                            if (context.mounted) {
+                              snack(context,
+                                  err ?? 'طُبّق كوبون عضويتك على سلتك');
+                            }
+                          },
+                          style: OutlinedButton.styleFrom(
+                              foregroundColor: Colors.white,
+                              side: const BorderSide(color: Color(0xFFE3B86B))),
+                          child: const Text('استعملي كوبون العضوية'),
+                        ),
+                      ],
+                    ]),
               ),
             ),
             Padding(
