@@ -17,7 +17,7 @@ import Vision
     // safe; ML Kit crashed in sideloaded iOS builds.
     let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "GomriyaVisionOcr")
     let channel = FlutterMethodChannel(
-      name: "gomriya/vision_ocr", binaryMessenger: registrar.messenger())
+      name: "gomriya/vision_ocr", binaryMessenger: registrar!.messenger())
     channel.setMethodCallHandler { call, result in
       guard call.method == "recognize",
             let args = call.arguments as? [String: Any],
