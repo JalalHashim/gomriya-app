@@ -47,7 +47,9 @@
 					<string>$(PRODUCT_MODULE_NAME).SceneDelegate</string>
 					<key>UISceneStoryboardFile</key>
 					<string>Main</string>
-				</dict>
+					<key>NSLocationWhenInUseUsageDescription</key>
+	<string>بنستخدم موقعك عشان نحدد عنوان التوصيل على الخريطة</string>
+</dict>
 			</array>
 		</dict>
 	</dict>

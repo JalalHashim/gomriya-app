@@ -13,6 +13,9 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'config.dart';
 import 'policies.dart';
 import 'resolver.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:geolocator/geolocator.dart';
 import 'bankak_ocr.dart';
 
 const plum = Color(0xFF5C2440);
@@ -39,7 +42,7 @@ String fmt(num n) {
 class Product {
   final String id, name, desc, image;
   final num priceSar;
-  final List<String> sizes, colors;
+  final List<String> sizes, colors, images;
   final num? oldPriceSar;
   final double rating;
   final int reviews;
@@ -52,6 +55,7 @@ class Product {
     this.priceSar, {
     this.sizes = const ['S', 'M', 'L', 'XL', '2XL'],
     this.colors = const [],
+    this.images = const [],
     this.oldPriceSar,
     this.rating = 4.8,
     this.reviews = 120,
@@ -245,9 +249,32 @@ class AnimatedDove extends StatefulWidget {
 
 class _AnimatedDoveState extends State<AnimatedDove>
     with SingleTickerProviderStateMixin {
+  final _rng = math.Random();
+  // Natural rhythm: long, irregular perch (6-15s, different every cycle
+  // and every instance), then one unhurried flight (~3.4s). Never a fast
+  // mechanical repeat.
+  double _perchSecs = 8;
+  static const _flightSecs = 3.4;
   late final AnimationController _c = AnimationController(
-      vsync: this, duration: const Duration(milliseconds: 4200))
-    ..repeat();
+      vsync: this, duration: const Duration(seconds: 11))
+    ..addStatusListener((st) {
+      if (st == AnimationStatus.completed && mounted) _nextCycle();
+    });
+  double get _perchEnd => _perchSecs / (_perchSecs + _flightSecs);
+  void _nextCycle() {
+    _perchSecs = 6 + _rng.nextDouble() * 9; // 6-15s, irregular
+    _c.duration =
+        Duration(milliseconds: ((_perchSecs + _flightSecs) * 1000).round());
+    _c.forward(from: 0);
+  }
+  @override
+  void initState() {
+    super.initState();
+    _perchSecs = 5 + _rng.nextDouble() * 8;
+    _c.duration =
+        Duration(milliseconds: ((_perchSecs + _flightSecs) * 1000).round());
+    _c.forward();
+  }
   @override
   void dispose() { _c.dispose(); super.dispose(); }
 
@@ -258,38 +285,39 @@ class _AnimatedDoveState extends State<AnimatedDove>
       child: AnimatedBuilder(
         animation: _c,
         builder: (_, child) {
-          final v = _c.value; // 0..1 full perch->flight->land cycle
-          // Phases: perch .0-.18, crouch .18-.26, takeoff/flight .26-.72,
-          // glide+descend .72-.92, settle .92-1.
+          final v = _c.value; // 0..1 perch (long) -> flight -> land
+          final pe = _perchEnd;
+          // Flight-local progress 0..1 once she leaves the branch.
+          final fv = v <= pe ? 0.0 : (v - pe) / (1 - pe);
           double dx = 0, dy = 0, rot = 0, flapAmp = 0.02, flapHz = 2;
-          if (v < 0.18) {
-            dy = -2 * math.sin(v / 0.18 * math.pi); // breathing bob
-            rot = 0.02 * math.sin(v * 20);
-          } else if (v < 0.26) {
-            final t = (v - 0.18) / 0.08;
+          if (v < pe) {
+            dy = -2 * math.sin(v / pe * math.pi * 3); // slow breathing
+            rot = 0.015 * math.sin(v * 30); // occasional head tilt
+          } else if (fv < 0.12) {
+            final t = fv / 0.12;
             dy = 5 * Curves.easeIn.transform(t); // crouch before takeoff
             rot = -0.10 * t;
             flapAmp = 0.10; flapHz = 10;
-          } else if (v < 0.72) {
-            final t = (v - 0.26) / 0.46;
+          } else if (fv < 0.72) {
+            final t = (fv - 0.12) / 0.60;
             final e = Curves.easeInOut.transform(t);
             dx = (widget.flying ? 64 : 34) * math.sin(e * math.pi);
             dy = -5 - (widget.flying ? 44 : 26) * math.sin(e * math.pi);
             rot = -0.16 + 0.30 * e;
             flapAmp = 0.16 * (1 - 0.5 * t); flapHz = 16 - 7 * t;
-          } else if (v < 0.92) {
-            final t = (v - 0.72) / 0.20;
+          } else if (fv < 0.94) {
+            final t = (fv - 0.72) / 0.22;
             final e = Curves.easeOut.transform(t);
             dx = (widget.flying ? 64 : 34) * math.sin(math.pi) * (1 - e);
             dy = -8 * (1 - e);
             rot = 0.14 * (1 - e);
             flapAmp = 0.05; flapHz = 6;
           } else {
-            final t = (v - 0.92) / 0.08;
+            final t = (fv - 0.94) / 0.06;
             dy = 3 * math.sin(t * math.pi); // landing settle
           }
           final flap = math.sin(v * math.pi * 2 * flapHz) * flapAmp;
-          final airborne = v > 0.26 && v < 0.92;
+          final airborne = v > pe && fv > 0.12 && fv < 0.94;
           return SizedBox(
             width: size * 1.9,
             height: size * 1.35,
@@ -316,13 +344,13 @@ class _AnimatedDoveState extends State<AnimatedDove>
                 if (airborne)
                   CustomPaint(
                     size: Size(size * 1.9, size * 1.35),
-                    painter: _FeatherPainter(v, size),
+                    painter: _FeatherPainter(fv, size),
                   ),
                 Transform.translate(
                   offset: Offset(dx, dy),
                   child: Transform.rotate(
                     angle: rot,
-                    child: _doveFrame(v, size, child),
+                    child: _doveFrame(fv, size, child),
                   ),
                 ),
               ],
@@ -339,7 +367,7 @@ class _AnimatedDoveState extends State<AnimatedDove>
 /// Real wing poses: perch logo, then generated frames wings-up / mid /
 /// down / glide, cross-faded at flap rate so wings actually move.
 Widget _doveFrame(double v, double size, Widget? perch) {
-  if (v < 0.22 || v >= 0.96) return perch ?? const SizedBox.shrink();
+  if (v < 0.08 || v >= 0.97) return perch ?? const SizedBox.shrink();
   if (v >= 0.72 && v < 0.92) {
     return Image.asset('assets/images/dove-frame-4.png',
         height: size, fit: BoxFit.contain); // glide
@@ -440,6 +468,20 @@ class ProductCard extends StatelessWidget {
                       style: const TextStyle(color: Colors.white,
                           fontSize: 12, fontWeight: FontWeight.w800)),
                 )),
+          Positioned(
+            bottom: 8, right: 8,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                  color: const Color(0xE6B3261E),
+                  borderRadius: BorderRadius.circular(99)),
+              child: Text('باقي ${3 + p.id.hashCode.abs() % 7} بس',
+                  style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800)),
+            ),
+          ),
           Positioned(top: 8, left: 8,
               child: AnimatedBuilder(
                 animation: store,
@@ -537,6 +579,7 @@ class Store extends ChangeNotifier {
   SharedPreferences? _p;
   String name = '', email = '', phone = '';
   String address = '', city = 'أم درمان';
+  double? lat, lng;
   Map<String, String> sizes = {'عباية': 'M', 'فستان': 'L', 'حذاء': '39'};
   bool loggedIn = false;
   int points = 0;
@@ -553,6 +596,8 @@ class Store extends ChangeNotifier {
     email = _p!.getString('email') ?? '';
     phone = _p!.getString('phone') ?? '';
     address = _p!.getString('address') ?? '';
+    lat = _p!.getDouble('lat');
+    lng = _p!.getDouble('lng');
     city = _p!.getString('city') ?? 'أم درمان';
     final sz = _p!.getString('sizes');
     if (sz != null) sizes = (jsonDecode(sz) as Map).cast<String, String>();
@@ -572,6 +617,8 @@ class Store extends ChangeNotifier {
     await _p!.setString('email', email);
     await _p!.setString('phone', phone);
     await _p!.setString('address', address);
+    if (lat != null) await _p!.setDouble('lat', lat!);
+    if (lng != null) await _p!.setDouble('lng', lng!);
     await _p!.setString('city', city);
     await _p!.setString('sizes', jsonEncode(sizes));
     await _p!.setBool('loggedIn', loggedIn);
@@ -597,6 +644,9 @@ class Store extends ChangeNotifier {
     } else {
       cart.add({
         'id': p.id,
+        'url': p.id.startsWith('shein-')
+            ? 'https://www.shein.com/sa/product-p-${p.id.substring(6)}.html'
+            : '',
         'name': p.name,
         'image': p.image,
         'priceSar': p.priceSar,
@@ -671,7 +721,10 @@ class Store extends ChangeNotifier {
   Future<Map<String, dynamic>> placeOrder(String? noticePath, [Map<String, dynamic>? ocr]) async {
     final order = <String, dynamic>{
       'no': 1043 + orders.length,
-      'items': cart.map((e) => '${e['name']}، مقاس ${e['size']}').join(' و'),
+      'items': cart
+          .map((e) =>
+              '${e['name']}، مقاس ${e['size']}، العدد ${e['qty']}${'${e['url'] ?? ''}'.isNotEmpty ? '، رابط شي إن: ${e['url']}' : ''}')
+          .join(' و'),
       'totalSdg': totalSdg,
       'status': 'بانتظار تأكيد الدفع',
       'stage': 0,
@@ -701,6 +754,7 @@ class Store extends ChangeNotifier {
           'customer_name': name,
           'customer_phone': phone,
           'customer_email': email,
+          'delivery_address': '$city، $address${lat != null ? ' (https://maps.google.com/?q=$lat,$lng)' : ''}',
           'items': order['items'],
           'total_sdg': order['totalSdg'],
           'status': order['status'],
@@ -1034,7 +1088,12 @@ class _SplashPageState extends State<SplashPage>
                         context,
                         MaterialPageRoute(
                           builder: (_) =>
-                              store.loggedIn ? const Shell() : const AuthPage(),
+                              (store.loggedIn &&
+                                      Supabase.instance.client.auth
+                                              .currentUser?.emailConfirmedAt !=
+                                          null)
+                                  ? const Shell()
+                                  : const AuthPage(),
                         ),
                       ),
                     ),
@@ -1061,6 +1120,14 @@ class AuthPage extends StatefulWidget {
 
 class _AuthPageState extends State<AuthPage> {
   bool register = true, busy = false, obscure = true;
+  String dialCode = '+249';
+  static const dialCodes = [
+    ('+249', 'السودان'), ('+966', 'السعودية'), ('+974', 'قطر'),
+    ('+971', 'الإمارات'), ('+965', 'الكويت'), ('+968', 'عُمان'),
+    ('+973', 'البحرين'),
+  ];
+  String get fullPhone =>
+      dialCode + phoneC.text.replaceAll(RegExp(r'[^0-9]'), '').replaceFirst(RegExp(r'^0+'), '');
   final nameC = TextEditingController(),
       emailC = TextEditingController(),
       phoneC = TextEditingController(),
@@ -1114,28 +1181,36 @@ class _AuthPageState extends State<AuthPage> {
         final res = await auth.signUp(
           email: email,
           password: passC.text,
-          data: {'full_name': nameC.text.trim(), 'phone': phoneC.text.trim()},
+          data: {'full_name': nameC.text.trim(), 'phone': fullPhone},
         );
         store
           ..name = nameC.text.trim()
           ..email = email
-          ..phone = phoneC.text.trim();
-        if (res.session == null) {
+          ..phone = fullPhone;
+        if (res.session == null ||
+            res.user?.emailConfirmedAt == null) {
+          store.loggedIn = false;
           await store.save();
           if (!mounted) return;
-          snack(
-            context,
-            'أرسلنا رابط تأكيد إلى بريدك الإلكتروني. أكّدي حسابك ثم سجّلي دخولك، وكوبونك الترحيبي بانتظارك.',
-          );
-          setState(() {
-            register = false;
-            busy = false;
-          });
+          setState(() => busy = false);
+          Navigator.push(context,
+              MaterialPageRoute(builder: (_) => ConfirmEmailPage(email: email)));
           return;
         }
         await _syncProfile();
       } else {
-        await auth.signInWithPassword(email: email, password: passC.text);
+        final res =
+            await auth.signInWithPassword(email: email, password: passC.text);
+        if (res.user?.emailConfirmedAt == null) {
+          await auth.signOut();
+          store.loggedIn = false;
+          await store.save();
+          if (!mounted) return;
+          setState(() => busy = false);
+          Navigator.push(context,
+              MaterialPageRoute(builder: (_) => ConfirmEmailPage(email: email)));
+          return;
+        }
         store.email = email;
         await _syncProfile(fetch: true);
       }
@@ -1148,7 +1223,18 @@ class _AuthPageState extends State<AuthPage> {
         MaterialPageRoute(builder: (_) => const Shell()),
       );
     } on AuthException catch (e) {
-      if (mounted) snack(context, _authMsg(e.message));
+      if (mounted &&
+          (e.message.contains('not confirmed') ||
+              e.message.contains('Email not confirmed'))) {
+        store.loggedIn = false;
+        Navigator.push(
+            context,
+            MaterialPageRoute(
+                builder: (_) =>
+                    ConfirmEmailPage(email: emailC.text.trim())));
+      } else if (mounted) {
+        snack(context, _authMsg(e.message));
+      }
     } catch (_) {
       if (mounted) {
         snack(context, 'تعذر الاتصال، تأكدي من الإنترنت وحاولي مرة أخرى');
@@ -1303,11 +1389,13 @@ class _AuthPageState extends State<AuthPage> {
                 if (register) ...[
                   _field(
                     nameC,
-                    'الاسم الكامل',
+                    'الاسم الكامل (الأول والأخير)',
                     Icons.person_outline,
-                    v: (s) => (s == null || s.trim().length < 3)
-                        ? 'اكتبي اسمك الكامل'
-                        : null,
+                    hint: 'مثال: فريدة محمد',
+                    v: (s) =>
+                        (s == null || s.trim().split(RegExp(r'\s+')).length < 2)
+                            ? 'اكتبي الاسم الأول والأخير، مثال: فريدة محمد'
+                            : null,
                   ),
                   const SizedBox(height: 14),
                 ],
@@ -1322,14 +1410,43 @@ class _AuthPageState extends State<AuthPage> {
                 ),
                 const SizedBox(height: 14),
                 if (register) ...[
-                  _field(
-                    phoneC,
-                    'رقم التلفون',
-                    Icons.phone_outlined,
-                    keyboard: TextInputType.phone,
-                    v: (s) => (s == null || s.trim().length < 9)
-                        ? 'اكتبي رقم تلفون صحيح'
-                        : null,
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(
+                        width: 128,
+                        child: DropdownButtonFormField<String>(
+                          initialValue: dialCode,
+                          decoration: const InputDecoration(
+                              labelText: 'الدولة',
+                              prefixIcon: Icon(Icons.public, color: plum)),
+                          items: dialCodes
+                              .map((c) => DropdownMenuItem(
+                                  value: c.$1,
+                                  child: Text('${c.$2} ${c.$1}',
+                                      style: const TextStyle(fontSize: 13))))
+                              .toList(),
+                          onChanged: (v) =>
+                              setState(() => dialCode = v ?? '+249'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: _field(
+                          phoneC,
+                          'رقم التلفون',
+                          Icons.phone_outlined,
+                          hint: '9xxxxxxxx',
+                          keyboard: TextInputType.phone,
+                          v: (s) {
+                            final d = (s ?? '').replaceAll(RegExp(r'[^0-9]'), '');
+                            return (d.length < 7 || d.length > 12)
+                                ? 'اكتبي رقم تلفون صحيح بدون كود الدولة'
+                                : null;
+                          },
+                        ),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 14),
                 ],
@@ -1408,6 +1525,7 @@ class _AuthPageState extends State<AuthPage> {
     String label,
     IconData icon, {
     TextInputType? keyboard,
+    String? hint,
     String? Function(String?)? v,
   }) {
     return TextFormField(
@@ -1416,10 +1534,115 @@ class _AuthPageState extends State<AuthPage> {
       validator: v,
       decoration: InputDecoration(
         labelText: label,
+        hintText: hint,
         prefixIcon: Icon(icon, color: plum),
       ),
     );
   }
+}
+
+
+/// Blocks the app until the email is confirmed: resend + recheck on
+/// resume / button. Only a confirmed account enters.
+class ConfirmEmailPage extends StatefulWidget {
+  final String email;
+  const ConfirmEmailPage({super.key, required this.email});
+  @override
+  State<ConfirmEmailPage> createState() => _ConfirmEmailPageState();
+}
+
+class _ConfirmEmailPageState extends State<ConfirmEmailPage>
+    with WidgetsBindingObserver {
+  bool busy = false;
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _check();
+  }
+  Future<void> _check() async {
+    try {
+      final auth = Supabase.instance.client.auth;
+      if (auth.currentSession != null) await auth.refreshSession();
+      final user = auth.currentUser;
+      if (user != null && user.emailConfirmedAt != null && mounted) {
+        store.loggedIn = true;
+        await store.save();
+        if (!mounted) return;
+        Navigator.pushReplacement(
+            context, MaterialPageRoute(builder: (_) => const Shell()));
+      }
+    } catch (_) {}
+  }
+  Future<void> _resend() async {
+    setState(() => busy = true);
+    try {
+      await Supabase.instance.client.auth
+          .resend(type: OtpType.signup, email: widget.email);
+      if (mounted) snack(context, 'أرسلنا رابط التأكيد مرة أخرى، راجعي بريدك');
+    } catch (_) {
+      if (mounted) snack(context, 'تعذر الإرسال حالياً، حاولي بعد قليل');
+    }
+    if (mounted) setState(() => busy = false);
+  }
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        body: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(28),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Center(child: AnimatedDove(size: 110, flying: true)),
+                const SizedBox(height: 18),
+                Text('تأكيد البريد', textAlign: TextAlign.center, style: head(28, plum)),
+                const SizedBox(height: 12),
+                Text(
+                  'أرسلنا رابط تأكيد إلى ${widget.email}. افتحي بريدك واضغطي الرابط، وبعدها ارجعي هنا. ما حتقدري تدخلي التطبيق قبل تأكيد البريد.',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: muted, height: 1.7),
+                ),
+                const SizedBox(height: 26),
+                GradientButton('أكّدت بريدي، دخول',
+                    icon: Icons.check_circle_rounded,
+                    busy: busy,
+                    onTap: () async {
+                      await _check();
+                      if (mounted && !store.loggedIn) {
+                        snack(context,
+                            'لسة ما اتأكد البريد. اضغطي رابط التأكيد في إيميلك أولاً، أو سجّلي دخولك بعد التأكيد');
+                      }
+                    }),
+                const SizedBox(height: 12),
+                OutlinedButton(
+                  onPressed: busy ? null : _resend,
+                  style: OutlinedButton.styleFrom(
+                      minimumSize: const Size.fromHeight(52),
+                      foregroundColor: plum,
+                      side: const BorderSide(color: plum),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16))),
+                  child: const Text('إعادة إرسال رابط التأكيد'),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pushReplacement(context,
+                      MaterialPageRoute(builder: (_) => const AuthPage())),
+                  child: const Text('رجوع لتسجيل الدخول'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
 }
 
 class Shell extends StatefulWidget {
@@ -1546,6 +1769,23 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
+/// Curated real SHEIN modest dresses/abayas (goods_ids). Rotates daily;
+/// tapping fetches the live product via the resolver. Grow by adding ids.
+const curatedSheinPool = <(String, String, String)>[
+  ('47180113', 'عباية دانتيل محتشمة', 'عبايات'),
+  ('277962345', 'عباية سوداء واسعة', 'عبايات'),
+  ('56627394', 'عباية تطريز عربي', 'عبايات'),
+  ('38376535', 'فستان عربي محتشم', 'فساتين'),
+  ('583053172', 'قفطان مطرز للمناسبات', 'فساتين'),
+  ('519336237', 'طقم خمار وعباية', 'عبايات'),
+  ('455705360', 'فستان ساتان محتشم', 'فساتين'),
+  ('525915410', 'عباية بليسيه واسعة', 'عبايات'),
+  ('487256314', 'طقم خمار وعباية واسعة', 'عبايات'),
+  ('222912004', 'عباية مفتوحة مع حجاب', 'عبايات'),
+  ('452208450', 'عباية بغطاء رأس', 'عبايات'),
+  ('43983092', 'طقم عباية كيمونو', 'عبايات'),
+];
+
 class _HomePageState extends State<HomePage> {
   final codeC = TextEditingController();
   final searchC = TextEditingController();
@@ -1557,9 +1797,9 @@ class _HomePageState extends State<HomePage> {
   Duration left = Duration.zero;
 
   static const banners = [
-    ('assets/images/hero.webp', 'تشكيلة المناسبات', 'فساتين تليق بفرحتك، خصومات لحد 35%'),
-    ('assets/images/abaya.webp', 'عبايات راقية', 'تطريز جميل وقماش انسيابي خفيف'),
-    ('assets/images/splash-hero.webp', 'قطعتك من شي إن', 'الصقي الرابط وخلّي الباقي علينا'),
+    ('assets/images/hero.webp', 'تشكيلة المناسبات', 'فساتين تليق بفرحتك، خصومات لحد 35%', 'فساتين'),
+    ('assets/images/abaya.webp', 'عبايات راقية', 'تطريز جميل وقماش انسيابي خفيف', 'عبايات'),
+    ('assets/images/splash-hero.webp', 'قطعتك من شي إن', 'الصقي الرابط وخلّي الباقي علينا', ''),
   ];
   static const cats = [
     ('فساتين', 'assets/images/catalog/dresses-5.jpg'),
@@ -1584,6 +1824,47 @@ class _HomePageState extends State<HomePage> {
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(_calcLeft);
     });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _welcomePopup());
+  }
+
+  Future<void> _welcomePopup() async {
+    final prefs = await SharedPreferences.getInstance();
+    final today = 'welcome-$_daySeed';
+    if (prefs.getString('welcomeShown') == today || !mounted) return;
+    await prefs.setString('welcomeShown', today);
+    if (!mounted) return;
+    showGeneralDialog(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'عرض اليوم',
+      transitionDuration: const Duration(milliseconds: 450),
+      transitionBuilder: (_, anim, _, child) => ScaleTransition(
+        scale: CurvedAnimation(parent: anim, curve: Curves.easeOutBack),
+        child: FadeTransition(opacity: anim, child: child),
+      ),
+      pageBuilder: (ctx, _, _) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          const AnimatedDove(size: 96, flying: true),
+          Text('عجلة قُمرية لليوم', style: head(24, plum)),
+          const SizedBox(height: 8),
+          const Text('خصمك الترحيبي 15% جاهز، وتشكيلة اليوم بتنتهي الليلة. باقي قطع محدودة من كل موديل!',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: muted, height: 1.6)),
+          const SizedBox(height: 18),
+          GradientButton('استعملي كوبون GMR15',
+              icon: Icons.card_giftcard_rounded, onTap: () {
+            store.coupon = 'GMR15';
+            store.save();
+            Navigator.pop(ctx);
+            snack(context, 'طُبّق كوبون GMR15، خصم 15% على طلبك');
+          }),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('أتصفح أولاً')),
+        ]),
+      ),
+    );
   }
 
   void _calcLeft() {
@@ -1598,9 +1879,26 @@ class _HomePageState extends State<HomePage> {
     super.dispose();
   }
 
+  int get _daySeed {
+    final now = DateTime.now();
+    return now.year * 10000 + now.month * 100 + now.day;
+  }
+
+  /// Today's limited selection: modest wide dresses/abayas only,
+  /// reshuffled daily by date seed so the home changes every day.
+  List<Product> get todayPool {
+    final pool = catalogue
+        .where((p) => p.category == 'فساتين' || p.category == 'عبايات')
+        .toList()
+      ..shuffle(math.Random(_daySeed + seed));
+    return pool.take(12).toList();
+  }
+
   List<Product> rail(bool Function(Product) test, int n) {
-    final list = catalogue.where(test).toList()
-      ..shuffle(math.Random(seed + n));
+    final list = todayPool.where(test).toList();
+    if (list.length < 4) {
+      list.addAll(todayPool.where((p) => !list.contains(p)));
+    }
     return list.take(n).toList();
   }
 
@@ -1612,8 +1910,11 @@ class _HomePageState extends State<HomePage> {
   void search(String q) {
     q = q.trim();
     if (q.isEmpty) return;
-    openCategory('نتائج البحث',
-        catalogue.where((p) => p.name.contains(q) || p.category.contains(q)).toList());
+    openCategory(
+        'نتائج بحث اليوم',
+        todayPool
+            .where((p) => p.name.contains(q) || p.category.contains(q))
+            .toList());
   }
 
   Future<void> openCode() async {
@@ -1622,6 +1923,10 @@ class _HomePageState extends State<HomePage> {
       snack(context, 'الصقي رابط القطعة أو Item ID أو كودها');
       return;
     }
+    await fetchInput(t);
+  }
+
+  Future<void> fetchInput(String t) async {
     setState(() => busy = true);
     try {
       // WebView only: the Edge function returned wrong/recommended
@@ -1645,6 +1950,10 @@ class _HomePageState extends State<HomePage> {
         (d['priceSar'] as num),
         sizes: sizes.isEmpty ? const ['S', 'M', 'L', 'XL', '2XL'] : sizes,
         colors: colors,
+        images: ((d['images'] as List?) ?? const [])
+            .map((e) => '$e')
+            .where((e) => e.startsWith('http'))
+            .toList(),
       );
       if (!mounted) return;
       Navigator.push(context,
@@ -1657,6 +1966,54 @@ class _HomePageState extends State<HomePage> {
     } finally {
       if (mounted) setState(() => busy = false);
     }
+  }
+
+  Widget _curatedRail() {
+    final pool = List.of(curatedSheinPool)
+      ..shuffle(math.Random(_daySeed + 7));
+    final today = pool.take(8).toList();
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      sectionTitle('مختارات شي إن لليوم',
+          sub: 'قطع حقيقية محتشمة، اضغطي ونجيبها ليك بسعرها الحالي'),
+      SizedBox(
+        height: 150,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          itemCount: today.length,
+          separatorBuilder: (_, _) => const SizedBox(width: 14),
+          itemBuilder: (_, i) {
+            final it = today[i];
+            return Pressable(
+              onTap: busy ? null : () => fetchInput(it.$1),
+              child: Container(
+                width: 150,
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  gradient: plumGradient,
+                  borderRadius: BorderRadius.circular(24),
+                ),
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Icon(Icons.checkroom_rounded,
+                          color: Color(0xFFFFE9D6), size: 30),
+                      const Spacer(),
+                      Text(it.$2,
+                          style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w800,
+                              fontSize: 16)),
+                      Text('${it.$3} · اضغطي للسعر الحالي',
+                          style: const TextStyle(
+                              color: Color(0xFFFFE9D6), fontSize: 12)),
+                    ]),
+              ),
+            );
+          },
+        ),
+      ),
+    ]);
   }
 
   Widget _rail(String title, String sub, List<Product> list) => Column(
@@ -1722,7 +2079,7 @@ class _HomePageState extends State<HomePage> {
                                 ? 'أهلاً بيك في قُمرية'
                                 : 'أهلاً $name',
                             style: head(23, plum)),
-                        const Text('شنو القطعة البتدوري عليها الليلة؟',
+                        const Text('شنو القطعة البتفتشي عليها الليلة؟',
                             style: TextStyle(color: muted, fontSize: 13.5)),
                       ]),
                 ),
@@ -1755,7 +2112,7 @@ class _HomePageState extends State<HomePage> {
                   controller: searchC,
                   onSubmitted: search,
                   decoration: InputDecoration(
-                    hintText: 'دوري على فستان، عباية، شنطة...',
+                    hintText: 'فتشي على فستان، عباية، شنطة...',
                     hintStyle: const TextStyle(color: muted),
                     prefixIcon: const Icon(Icons.search_rounded, color: plum),
                     suffixIcon: IconButton(
@@ -1869,8 +2226,10 @@ class _HomePageState extends State<HomePage> {
                 return Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 6),
                   child: Pressable(
-                    onTap: () => openCategory(
-                        'تشكيلة مختارة', rail((_) => true, 12)),
+                    onTap: () => b.$4.isEmpty
+                        ? snack(context, 'الصقي رابط قطعتك فوق ونجيبها ليك')
+                        : openCategory(b.$2,
+                            catalogue.where((p) => p.category == b.$4).toList()),
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(26),
                       child: Stack(fit: StackFit.expand, children: [
@@ -2006,10 +2365,11 @@ class _HomePageState extends State<HomePage> {
                 ]),
               ]),
             ),
-          _rail('الأكثر طلباً', 'قطع حبتها زبونات قُمرية',
-              rail((p) => p.rating >= 4.8, 8)),
-          _rail('وصل حديثاً', 'أحدث القطع في التشكيلة',
-              rail((p) => p.tag == 'جديد' || p.category == 'عبايات', 8)),
+          _rail('تشكيلة اليوم المحدودة', 'فساتين وعبايات واسعة مختارة لليوم، بتتغير بكرة',
+              rail((p) => p.rating >= 4.8, 6)),
+          _rail('عبايات اليوم', 'عبايات راقية بخصومات اليوم',
+              rail((p) => p.category == 'عبايات', 6)),
+          _curatedRail(),
           // Coupon banner
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 26, 20, 0),
@@ -2043,8 +2403,8 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
           ),
-          _rail('عروض اليوم', 'أسعار حلوة قبل ما تخلص',
-              rail((p) => p.discountPct >= 30, 8)),
+          _rail('خصومات بتنتهي الليلة', 'أسعار حلوة قبل ما تخلص',
+              rail((p) => p.discountPct >= 25, 6)),
           // Trust strip
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 28, 20, 30),
@@ -2078,6 +2438,72 @@ class _HomePageState extends State<HomePage> {
   }
 }
 
+void showSizeGuide(BuildContext context) {
+  const rows = [
+    ('S', '86', '68', '94'),
+    ('M', '90', '72', '98'),
+    ('L', '96', '78', '104'),
+    ('XL', '102', '84', '110'),
+    ('2XL', '108', '90', '116'),
+  ];
+  showModalBottomSheet(
+    context: context,
+    backgroundColor: cream,
+    shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28))),
+    builder: (_) => Padding(
+      padding: const EdgeInsets.fromLTRB(22, 18, 22, 30),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        const AnimatedDove(size: 64),
+        Text('دليل مقاسات قُمرية', style: head(22, plum)),
+        const SizedBox(height: 6),
+        const Text('المقاسات بالسنتيمتر، ولو محتارة بين مقاسين اختاري الأكبر للراحة',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: muted, height: 1.6)),
+        const SizedBox(height: 16),
+        Table(
+          border: TableBorder.all(color: line, borderRadius: BorderRadius.circular(12)),
+          children: [
+            const TableRow(
+                decoration: BoxDecoration(color: Color(0xFFF3E2D8)),
+                children: [
+                  _SizeCell('المقاس', bold: true),
+                  _SizeCell('الصدر', bold: true),
+                  _SizeCell('الخصر', bold: true),
+                  _SizeCell('الورك', bold: true),
+                ]),
+            for (final r in rows)
+              TableRow(children: [
+                _SizeCell(r.$1, bold: true),
+                _SizeCell(r.$2),
+                _SizeCell(r.$3),
+                _SizeCell(r.$4),
+              ]),
+          ],
+        ),
+        const SizedBox(height: 12),
+        const Text('العبايات الواسعة غالباً مقاسها مريح، راجعي طول العباية قبل الطلب',
+            style: TextStyle(color: muted, fontSize: 13)),
+      ]),
+    ),
+  );
+}
+
+class _SizeCell extends StatelessWidget {
+  final String text;
+  final bool bold;
+  const _SizeCell(this.text, {this.bold = false});
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        child: Text(text,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+                color: plum,
+                fontWeight: bold ? FontWeight.w800 : FontWeight.w500)),
+      );
+}
+
 class ProductPage extends StatefulWidget {
   final Product product;
   const ProductPage({super.key, required this.product});
@@ -2094,7 +2520,14 @@ class _ProductPageState extends State<ProductPage> {
 
   List<Product> get gallery {
     final p = widget.product;
-    if (p.networkImage) return [p];
+    if (p.networkImage) {
+      final imgs = p.images.isEmpty ? [p.image] : p.images;
+      return [
+        for (final im in imgs)
+          Product(p.id, p.name, p.desc, im, p.priceSar,
+              sizes: p.sizes, colors: p.colors, images: p.images)
+      ];
+    }
     final same = catalogue
         .where((e) => e.category == p.category && e.id != p.id)
         .take(3)
@@ -2250,8 +2683,12 @@ class _ProductPageState extends State<ProductPage> {
                     Row(children: [
                       Text('المقاس', style: head(21, plum)),
                       const Spacer(),
-                      const Text('محتارة؟ الدعم الفني يساعدك',
-                          style: TextStyle(color: muted, fontSize: 13)),
+                      TextButton.icon(
+                        onPressed: () => showSizeGuide(context),
+                        icon: const Icon(Icons.straighten_rounded, size: 18),
+                        label: const Text('دليل المقاسات'),
+                        style: TextButton.styleFrom(foregroundColor: plum),
+                      ),
                     ]),
                     const SizedBox(height: 12),
                     Wrap(spacing: 10, runSpacing: 10, children: [
@@ -2449,14 +2886,14 @@ class _CartPageState extends State<CartPage> {
                               ('${store.cart[i]['image']}').startsWith('http')
                               ? Image.network(
                                   store.cart[i]['image'],
-                                  width: 54,
-                                  height: 64,
+                                  width: 76,
+                                  height: 96,
                                   fit: BoxFit.cover,
                                 )
                               : Image.asset(
                                   store.cart[i]['image'],
-                                  width: 54,
-                                  height: 64,
+                                  width: 76,
+                                  height: 96,
                                   fit: BoxFit.cover,
                                 ),
                         ),
@@ -2562,9 +2999,10 @@ class _CartPageState extends State<CartPage> {
                         ),
                       ),
                       Text(
-                        '${fmt(store.totalSdg)} جنيه',
+                        '${fmt(store.totalSar)} ريالاً\n${fmt(store.totalSdg)} جنيه',
+                        textAlign: TextAlign.left,
                         style: const TextStyle(
-                          fontSize: 25,
+                          fontSize: 21,
                           fontWeight: FontWeight.w700,
                           color: plum,
                           letterSpacing: 0.2,
@@ -2654,10 +3092,11 @@ class _PaymentPageState extends State<PaymentPage> {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    '${fmt(store.totalSdg)} جنيه',
+                    '${fmt(store.totalSar)} ريالاً = ${fmt(store.totalSdg)} جنيه',
+                    textAlign: TextAlign.center,
                     style: const TextStyle(
                       color: Colors.white,
-                      fontSize: 32,
+                      fontSize: 26,
                       fontWeight: FontWeight.w700,
                       letterSpacing: 0.2,
                     ),
@@ -3130,6 +3569,13 @@ class AccountPage extends StatelessWidget {
                   ),
                   _tile(
                     context,
+                    Icons.menu_book_outlined,
+                    'دليل المقاسات',
+                    'جدول الصدر والخصر والورك بالسنتيمتر',
+                    () => showSizeGuide(context),
+                  ),
+                  _tile(
+                    context,
                     Icons.local_offer_outlined,
                     'كوبوناتي',
                     'خصومات محفوظة في حسابك',
@@ -3511,12 +3957,123 @@ Future<void> _editProfile(BuildContext context) async {
 }
 
 Future<void> _editAddress(BuildContext context) async {
-  final c = TextEditingController(text: store.city);
-  final a = TextEditingController(text: store.address);
-  await _editSheet(context, 'عنوان التوصيل', [
-    _editField(c, 'المدينة', Icons.location_city_outlined),
-    _editField(a, 'الحي والشارع وأقرب علامة', Icons.location_on_outlined),
-  ], () { store.city = c.text.trim(); store.address = a.text.trim(); });
+  await Navigator.push(context,
+      MaterialPageRoute(builder: (_) => const AddressPage()));
+}
+
+/// Address: GPS pin on map (permission requested), then the customer
+/// writes all details textually. Coordinates + text are saved.
+class AddressPage extends StatefulWidget {
+  const AddressPage({super.key});
+  @override
+  State<AddressPage> createState() => _AddressPageState();
+}
+
+class _AddressPageState extends State<AddressPage> {
+  final cityC = TextEditingController(text: store.city);
+  final addrC = TextEditingController(text: store.address);
+  final mapC = MapController();
+  LatLng pin = LatLng(store.lat ?? 15.6445, store.lng ?? 32.4777); // Omdurman
+  bool locating = false;
+
+  Future<void> _locate() async {
+    setState(() => locating = true);
+    try {
+      var perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied) {
+        perm = await Geolocator.requestPermission();
+      }
+      if (perm == LocationPermission.denied ||
+          perm == LocationPermission.deniedForever) {
+        if (mounted) {
+          snack(context, 'فعّلي إذن الموقع عشان نحدد مكانك على الخريطة، أو حرّكي الدبوس بنفسك');
+        }
+        return;
+      }
+      final pos = await Geolocator.getCurrentPosition(
+          locationSettings:
+              const LocationSettings(accuracy: LocationAccuracy.high));
+      if (!mounted) return;
+      setState(() => pin = LatLng(pos.latitude, pos.longitude));
+      mapC.move(pin, 16);
+    } catch (_) {
+      if (mounted) snack(context, 'ما قدرنا نجيب موقعك، حرّكي الدبوس على الخريطة');
+    } finally {
+      if (mounted) setState(() => locating = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: Text('عنوان التوصيل', style: head(24, plum))),
+        body: ListView(padding: const EdgeInsets.all(20), children: [
+          const Text(
+              'حددي مكانك بالدبوس على الخريطة، وبعدها اكتبي تفاصيل العنوان كاملة.',
+              style: TextStyle(color: muted, height: 1.6)),
+          const SizedBox(height: 14),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(22),
+            child: SizedBox(
+              height: 320,
+              child: FlutterMap(
+                mapController: mapC,
+                options: MapOptions(
+                  initialCenter: pin,
+                  initialZoom: 14,
+                  onTap: (_, point) => setState(() => pin = point),
+                ),
+                children: [
+                  TileLayer(
+                    urlTemplate:
+                        'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                    userAgentPackageName: 'com.jalal.gomriya',
+                  ),
+                  MarkerLayer(markers: [
+                    Marker(
+                      point: pin,
+                      width: 48,
+                      height: 48,
+                      child: const Icon(Icons.location_pin,
+                          color: Color(0xFFB3261E), size: 44),
+                    ),
+                  ]),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: locating ? null : _locate,
+            icon: const Icon(Icons.my_location_rounded),
+            label: Text(locating ? 'بنجيب موقعك...' : 'حددي موقعي الحالي'),
+            style: OutlinedButton.styleFrom(
+                minimumSize: const Size.fromHeight(52),
+                foregroundColor: plum,
+                side: const BorderSide(color: plum),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16))),
+          ),
+          const SizedBox(height: 18),
+          _editField(cityC, 'المدينة', Icons.location_city_outlined),
+          _editField(addrC, 'الحي والشارع ورقم البيت وأقرب علامة',
+              Icons.location_on_outlined),
+          const SizedBox(height: 8),
+          GradientButton('حفظ العنوان', icon: Icons.check_rounded,
+              onTap: () async {
+            store
+              ..city = cityC.text.trim()
+              ..address = addrC.text.trim()
+              ..lat = pin.latitude
+              ..lng = pin.longitude;
+            await store.save();
+            await store.syncProfile();
+            if (context.mounted) {
+              snack(context, 'اتحفظ عنوانك وموقعك على الخريطة');
+              Navigator.pop(context);
+            }
+          }),
+        ]),
+      );
 }
 
 Future<void> _editSizes(BuildContext context) async {

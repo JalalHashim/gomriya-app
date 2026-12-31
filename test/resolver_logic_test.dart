@@ -1,0 +1,50 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:gomriya/resolver.dart';
+
+void main() {
+  test('jeans Item ID direct product page', () {
+    expect(sheinUrlFor('74142521'),
+        'https://www.shein.com/sa/product-p-74142521.html');
+    expect(expectedGoodsIdOf('74142521'), '74142521');
+    expect(sheinUrlFor('Item ID: 74142521'),
+        'https://www.shein.com/sa/product-p-74142521.html');
+  });
+  test('product link strict id', () {
+    const link = 'https://www.shein.com/sa/Jeans-p-74142521.html?goods_id=74142521';
+    expect(expectedGoodsIdOf(link), '74142521');
+    expect(sheinUrlFor(link),
+        'https://www.shein.com/sa/product-p-74142521.html');
+  });
+  test('onelink loaded as-is for redirect', () {
+    const link = 'https://onelink.shein.com/65/abc123';
+    expect(sheinUrlFor(link), link);
+    expect(expectedGoodsIdOf(link), isNull);
+  });
+  test('dress short code search, no id assumed', () {
+    expect(sheinUrlFor('PQWRT53'),
+        'https://www.shein.com/sa/pdsearch/PQWRT53/');
+    expect(expectedGoodsIdOf('PQWRT53'), isNull);
+  });
+  test('onelink final URL id extracted', () {
+    const u='https://m.shein.com/ar-en/Jeans-p-74142521-cat-1934.html?share_from=null';
+    expect(goodsIdOf(u),'74142521');
+    expect(sheinUrlFor(u),'https://www.shein.com/sa/product-p-74142521.html');
+  });
+  test('code alternates', () {
+    expect(shortCodeOf('PQWRT53'),'PQWRT53');
+    expect(codeSearchUrls('PQWRT53').length, greaterThan(2));
+  });
+  test('full share text extracts onelink only', () {
+    const share='بنطلون جينز واسع اكتشفي المزيد https://onelink.shein.com/65/6czfom7izkfa?shc=2_RzbCQUzmObk';
+    expect(sheinUrlFor(share),'https://onelink.shein.com/65/6czfom7izkfa?shc=2_RzbCQUzmObk');
+    expect(expectedGoodsIdOf(share), isNull);
+  });
+  test('long browser product URL', () {
+    const u='https://m.shein.com/ar-en/Casual-Jeans-p-74142521-cat-1934.html?share_from=null&ref=m';
+    expect(sheinUrlFor(u),'https://www.shein.com/sa/product-p-74142521.html');
+  });
+  test('generic homepage rejected', () {
+    expect(isProductData("SHEIN | Women's Fashion Online Shopping", 'x/logo.png'),
+        isFalse);
+  });
+}

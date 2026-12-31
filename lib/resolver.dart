@@ -21,7 +21,12 @@ String _productUrl(String goodsId) =>
 /// Builds the SHEIN Saudi URL to open for a pasted link or short code.
 String? sheinUrlFor(String rawInput) {
   final raw = rawInput.trim();
-  final link = RegExp(r'https?://[^\s]+').firstMatch(raw)?.group(0);
+  // Full SHEIN share text (title + "اكتشفي..." + onelink): URL only,
+  // trailing punctuation stripped.
+  final link = RegExp(r'https?://[^\s]+')
+      .firstMatch(raw)
+      ?.group(0)
+      ?.replaceAll(RegExp(r'[.,;:!?؟،)}\]]+$'), '');
   if (link != null) {
     final goodsId = goodsIdOf(link);
     if (goodsId != null) return _productUrl(goodsId);
@@ -69,8 +74,10 @@ String? sheinUrlFor(String rawInput) {
 /// id is learned from the redirect's final URL instead.
 String? expectedGoodsIdOf(String rawInput) {
   final raw = rawInput.trim();
-  final fromLink = goodsIdOf(raw);
+  final urlOnly = RegExp(r'https?://[^\s]+').firstMatch(raw)?.group(0);
+  final fromLink = goodsIdOf(urlOnly ?? raw);
   if (fromLink != null) return fromLink;
+  if (urlOnly != null) return null; // onelink: id learned from redirect
   return RegExp(r'(?:item[\s_-]*id|goods[\s_-]*id)[:\s#]*(\d{6,12})',
               caseSensitive: false)
           .firstMatch(raw)
@@ -80,8 +87,28 @@ String? expectedGoodsIdOf(String rawInput) {
 
 String? goodsIdOf(String s) =>
     RegExp(r'product-p-(\d+)').firstMatch(s)?.group(1) ??
+    // Share/onelink final URLs: ...Jeans-p-74142521-cat-1934.html
+    RegExp(r'-p-(\d{6,})(?:-cat-|\.html)').firstMatch(s)?.group(1) ??
     RegExp(r'[?&](?:goods_id|item_id)=(\d+)').firstMatch(s)?.group(1) ??
     RegExp(r'goods_id["\x27:\s]+(\d{6,})').firstMatch(s)?.group(1);
+
+/// Alternate search URLs for a short code, tried in order when one lands
+/// on the generic homepage (seen live for PQWRT53 on www pdsearch).
+List<String> codeSearchUrls(String code) => [
+      'https://www.shein.com/sa/pdsearch/$code/',
+      'https://m.shein.com/sa/pdsearch/$code/',
+      'https://www.shein.com/sa/search?keywords=$code',
+      'https://m.shein.com/ar-en/pdsearch/$code/',
+    ];
+
+String? shortCodeOf(String rawInput) {
+  if (expectedGoodsIdOf(rawInput) != null) return null;
+  if (rawInput.contains('http')) return null;
+  return RegExp(r'\b(?:[A-Za-z0-9]{6,10}|(?:sz|sw|sh)[a-z0-9]{10,})\b',
+          caseSensitive: false)
+      .firstMatch(rawInput.trim())
+      ?.group(0);
+}
 
 /// Generic SHEIN homepage/landing data must never be shown as a product
 /// (seen live: title "SHEIN | Women's Fashion Online Shopping...", the S
@@ -107,22 +134,71 @@ bool _isChallengeUrl(String? url) =>
 
 const _extractJs = r'''
 (() => {
+  // Auto-dismiss cookie / app-install banners that cover the product.
+  try {
+    document.querySelectorAll('button,a,div,span').forEach((e) => {
+      const t = (e.textContent || '').trim();
+      if (/^(accept|accept all|قبول|موافق|agree)$/i.test(t) && e.offsetParent) e.click();
+    });
+    document.querySelectorAll('[class*="app-banner"] [class*="close"],[class*="smart-banner"] [class*="close"],[id*="cookie"] [class*="close"]').forEach((e) => e.click());
+  } catch (_) {}
   const meta = (p) => {
     const el = document.querySelector('meta[property="' + p + '"],meta[name="' + p + '"]');
     return el ? (el.getAttribute('content') || '') : '';
   };
   const html = document.documentElement ? document.documentElement.innerHTML : '';
   const pick = (re) => { const m = html.match(re); return m ? m[1] : ''; };
-  // og tags only, from this page's head: body JSON (goods_name/goods_img)
-  // belongs to recommended products as often as to the product itself.
-  let title = meta('og:title') || '';
+  // JSON-LD product block, when present, is the page's own product.
+  let ld = {};
+  try {
+    document.querySelectorAll('script[type="application/ld+json"]').forEach((sc) => {
+      const j = JSON.parse(sc.textContent || '{}');
+      const items = Array.isArray(j) ? j : (j['@graph'] || [j]);
+      items.forEach((it) => { if (it && /product/i.test(it['@type'] || '')) ld = it; });
+    });
+  } catch (_) {}
+  let title = meta('og:title') || ld.name || '';
+  if (!title) {
+    const h1 = document.querySelector('h1');
+    title = h1 ? (h1.textContent || '').trim() : '';
+  }
+  if (!title) title = (document.title || '').trim();
   title = title.replace(/\s*\|\s*SHEIN.*$/i, '').trim();
   let image = meta('og:image') || '';
+  if (!image && ld.image) image = Array.isArray(ld.image) ? (ld.image[0] || '') : ld.image;
+  if (!image) {
+    // Main gallery image: largest visible product-ish img in upper page.
+    let best = '', bestArea = 0;
+    document.querySelectorAll('img').forEach((im) => {
+      const src = im.currentSrc || im.src || im.getAttribute('data-src') || '';
+      if (!/^https?:/.test(src) || /logo|favicon|icon|sprite/i.test(src)) return;
+      const r = im.getBoundingClientRect();
+      const area = r.width * r.height;
+      if (r.top < 1200 && area > bestArea) { bestArea = area; best = src; }
+    });
+    image = best;
+  }
   if (image.startsWith('//')) image = 'https:' + image;
-  const price = meta('product:price:amount') ||
+  let price = meta('product:price:amount') ||
+    (ld.offers && (ld.offers.price || (Array.isArray(ld.offers) && ld.offers[0] && ld.offers[0].price))) ||
     pick(/"salePrice"\s*:\s*\{[^}]*"amount"\s*:\s*"?([\d.]+)/) ||
     pick(/"retail_price"\s*:\s*\{[^}]*"amount"\s*:\s*"?([\d.]+)/) ||
     pick(/"price"\s*:\s*"?([\d]+\.[\d]{2})"?/);
+  if (!price || !(parseFloat(price) > 0)) {
+    // Visible price selectors / SAR text near the top of the product page.
+    const sels = '[class*="price"],[class*="Price"],[data-price]';
+    for (const e of document.querySelectorAll(sels)) {
+      const r = e.getBoundingClientRect();
+      if (r.top > 1600) continue;
+      const m = (e.textContent || '').replace(/,/g, '').match(/(\d+(?:\.\d{1,2})?)/);
+      if (m && parseFloat(m[1]) > 0) { price = m[1]; break; }
+    }
+  }
+  if (!price || !(parseFloat(price) > 0)) {
+    const m = (document.body ? document.body.innerText.slice(0, 6000) : '')
+      .replace(/,/g, '').match(/(?:SAR|ر\.س|ريال)\s*([\d]+(?:\.\d{1,2})?)|([\d]+(?:\.\d{1,2})?)\s*(?:SAR|ر\.س|ريال)/);
+    if (m) price = m[1] || m[2];
+  }
   const sizeSet = new Set();
   const sizeRe = /"attr_value_name"\s*:\s*"(XS|S|M|L|XL|2XL|3XL|4XL|5XL)"/g;
   let sm; while ((sm = sizeRe.exec(html)) !== null) sizeSet.add(sm[1]);
@@ -138,23 +214,47 @@ const _extractJs = r'''
   const url = location.href;
   const canonEl = document.querySelector('link[rel="canonical"]');
   const canonical = canonEl ? (canonEl.getAttribute('href') || '') : '';
-  // Page identity from URL/canonical only, never the first goods_id in the
-  // body HTML (that is usually a recommended product).
-  const gid = (url.match(/product-p-(\d+)/) || url.match(/[?&](?:goods_id|item_id)=(\d+)/) ||
-    canonical.match(/product-p-(\d+)/) || [])[1] || '';
+  const gidOf = (u) => ((u || '').match(/product-p-(\d+)/) ||
+    (u || '').match(/-p-(\d{6,})(?:-cat-|\.html)/) ||
+    (u || '').match(/[?&](?:goods_id|item_id)=(\d+)/) || [])[1] || '';
+  const gid = gidOf(url) || gidOf(canonical);
+  // Search-result candidates with context, so Dart can pick the exact
+  // code match (href/text carries the code) or the first true result.
   const cand = [];
   document.querySelectorAll('a[href]').forEach((a) => {
     const h = a.getAttribute('href') || '';
-    const m = h.match(/product-p-(\d+)/) || h.match(/[?&]goods_id=(\d+)/);
-    if (m && !cand.includes(m[1])) cand.push(m[1]);
+    const id = gidOf(h);
+    if (id && !cand.some((c) => c.id === id)) {
+      cand.push({id: id, href: h, text: (a.textContent || '').trim().slice(0, 120)});
+    }
   });
+  // All gallery images: og first, then large product imgs + JSON image urls.
+  const imgSet = [];
+  const addImg = (u) => {
+    if (!u) return;
+    if (u.startsWith('//')) u = 'https:' + u;
+    u = u.replace(/\?.*$/, '');
+    if (/^https?:/.test(u) && !/logo|favicon|icon|sprite/i.test(u) && !imgSet.includes(u)) imgSet.push(u);
+  };
+  addImg(image);
+  document.querySelectorAll('img').forEach((im) => {
+    const r = im.getBoundingClientRect();
+    if (r.width >= 200 && r.height >= 200 && r.top < 2400) {
+      addImg(im.currentSrc || im.src || im.getAttribute('data-src') || '');
+      const ss = im.getAttribute('srcset') || '';
+      ss.split(',').forEach((part) => addImg(part.trim().split(' ')[0]));
+    }
+  });
+  const imgRe = /"(?:goods_img|original_img|image_url)"\s*:\s*"([^"]+)"/g;
+  let im2; while ((im2 = imgRe.exec(html)) !== null && imgSet.length < 12) addImg(im2[1].replace(/\\\//g, '/'));
   const bodyText = document.body ? document.body.innerText.slice(0, 4000) : '';
   const challenge = /risk\/challenge|captcha_type/.test(url) ||
-    (/slide to verify|verify you are human|are you a robot|verification failed/i.test(bodyText) && !meta('og:title'));
+    (/slide to verify|verify you are human|are you a robot|verification failed/i.test(bodyText) && !title);
   return JSON.stringify({
     title: title, image: image, priceSar: parseFloat(price) || 0,
     sizes: Array.from(sizeSet), colors: Array.from(colorSet),
-    goodsId: gid, url: url, canonical: canonical, challenge: challenge, candidates: cand.slice(0, 10)
+    goodsId: gid, url: url, canonical: canonical, challenge: challenge, images: imgSet.slice(0, 12),
+    candidates: cand.slice(0, 20)
   });
 })()
 ''';
@@ -192,6 +292,8 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
   String? _expectedId;
   String? _navigatedToProduct;
   bool _retriedAfterChallenge = false;
+  String? _code;
+  int _codeUrlIndex = 0;
 
   String get _userAgent => Platform.isIOS
       ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) '
@@ -205,6 +307,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
     super.initState();
     _targetUrl = sheinUrlFor(widget.input);
     _expectedId = expectedGoodsIdOf(widget.input);
+    _code = shortCodeOf(widget.input);
 
     late final PlatformWebViewControllerCreationParams params;
     if (WebViewPlatform.instance is WebKitWebViewPlatform) {
@@ -261,7 +364,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
   void _armDeadline() {
     _deadline?.cancel();
     // Generous: solving a check by hand takes time.
-    _deadline = Timer(const Duration(seconds: 180), _showFailed);
+    _deadline = Timer(const Duration(seconds: 240), _showFailed);
   }
 
   void _load(String url) {
@@ -303,6 +406,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
       _challengeRounds = 0;
       _retriedAfterChallenge = false;
       _navigatedToProduct = null;
+      _codeUrlIndex = 0;
       _expectedId = expectedGoodsIdOf(widget.input);
     });
     _armDeadline();
@@ -371,14 +475,13 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
     final image = '${d['image'] ?? ''}'.trim();
     final price = (d['priceSar'] as num?)?.toDouble() ?? 0;
     final pageUrl = '${d['url'] ?? ''}';
-    final onProductPage = pageUrl.contains('product-p-');
+    final onProductPage = pageUrl.contains('product-p-') || goodsIdOf(pageUrl) != null;
     // Strict identity: the page's own id (URL/canonical) must be the id
     // from the customer's input. For onelink share links the id is learned
     // from the redirect's final URL, then locked in.
     final pageId = goodsIdOf(pageUrl) ?? goodsIdOf('${d['canonical'] ?? ''}');
     if (_expectedId == null && pageId != null) _expectedId = pageId;
-    final idMatches =
-        _expectedId != null && pageId == _expectedId && '${d['goodsId']}' == _expectedId;
+    final idMatches = _expectedId != null && pageId == _expectedId;
     if (onProductPage &&
         idMatches &&
         isProductData(title, image) &&
@@ -386,6 +489,44 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
         price > 0) {
       _finish(d);
       return;
+    }
+    // Short code: search page may list the exact result, or bounce to
+    // the generic homepage — then try the next search URL variant.
+    if (_code != null && _expectedId == null) {
+      final cands = (d['candidates'] as List?) ?? const [];
+      Map? exact;
+      for (final c in cands) {
+        if (c is Map &&
+            ('${c['href']}'.toLowerCase().contains(_code!.toLowerCase()) ||
+                '${c['text']}'.toLowerCase().contains(_code!.toLowerCase()))) {
+          exact = c;
+          break;
+        }
+      }
+      final onSearch = pageUrl.contains('pdsearch') ||
+          pageUrl.contains('search') ||
+          pageUrl.toLowerCase().contains(_code!.toLowerCase());
+      final pick = exact ??
+          (onSearch && cands.isNotEmpty && cands.first is Map
+              ? cands.first as Map
+              : null);
+      if (pick != null) {
+        _expectedId = '${pick['id']}';
+        _navigatedToProduct = _expectedId;
+        _attempts = 0;
+        _load(_productUrl(_expectedId!));
+        return;
+      }
+      // Homepage / no results: next alternate search URL.
+      if (_attempts >= 4) {
+        final urls = codeSearchUrls(_code!);
+        if (_codeUrlIndex + 1 < urls.length) {
+          _codeUrlIndex++;
+          _attempts = 0;
+          _load(urls[_codeUrlIndex]);
+          return;
+        }
+      }
     }
     // Landed somewhere else (landing/recommended product): go to the
     // exact product page for the expected id, never accept other ids.
@@ -431,7 +572,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
 
   void _retry() {
     _attempts++;
-    if (_attempts > 20) {
+    if (_attempts > 45) {
       _showFailed();
       return;
     }
@@ -468,12 +609,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
               Container(
                 color: _cream,
                 alignment: Alignment.center,
-                child: const Column(mainAxisSize: MainAxisSize.min, children: [
-                  _FlyingDove(),
-                  SizedBox(height: 16),
-                  Text('لحظات وبنجيب ليك القطعة بسعرها ومقاساتها',
-                      style: TextStyle(color: _muted, fontSize: 15)),
-                ]),
+                child: const _FetchingOverlay(),
               ),
             if (_failed)
               Positioned(
@@ -543,26 +679,112 @@ class _FlyingDove extends StatefulWidget {
 
 class _FlyingDoveState extends State<_FlyingDove>
     with SingleTickerProviderStateMixin {
+  // Loading dove truly flies: wing-frame sequence (up/mid/down/glide)
+  // cross-faded, on a gentle irregular flight path — never a static logo.
   late final AnimationController _c = AnimationController(
-      vsync: this, duration: const Duration(milliseconds: 1500))
-    ..repeat(reverse: true);
+      vsync: this, duration: const Duration(milliseconds: 2600))
+    ..repeat();
   @override
   void dispose() { _c.dispose(); super.dispose(); }
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: _c,
-    builder: (_, child) {
-      final t = Curves.easeInOut.transform(_c.value);
-      final flap = math.sin(_c.value * math.pi * 4);
+    builder: (_, __) {
+      final v = _c.value;
+      final dx = math.sin(v * math.pi * 2) * 34;
+      final dy = -math.sin(v * math.pi * 2 + 0.6) * 12;
+      final rot = math.cos(v * math.pi * 2) * 0.10;
+      const seq = [1, 2, 3, 2, 4, 2]; // flap, flap, glide, flap
+      final pos = (v * 9) % seq.length;
+      final i = pos.floor(), frac = pos - i;
+      final a = seq[i], b = seq[(i + 1) % seq.length];
       return Transform.translate(
-        offset: Offset((t - 0.5) * 52, -10 * t),
+        offset: Offset(dx, dy),
         child: Transform.rotate(
-          angle: -0.06 + 0.10 * t + 0.03 * flap,
-          child: Transform.scale(
-              scaleX: 1 + 0.05 * flap, scaleY: 1 - 0.04 * flap, child: child),
+          angle: rot,
+          child: Stack(alignment: Alignment.center, children: [
+            Image.asset('assets/images/dove-frame-$a.png', height: 110),
+            Opacity(
+              opacity: frac,
+              child: Image.asset('assets/images/dove-frame-$b.png', height: 110),
+            ),
+          ]),
         ),
       );
     },
-    child: Image.asset('assets/images/logo-transparent.png', height: 110),
   );
+}
+
+/// Fetching overlay: flying dove (wing frames), reassurance texts that
+/// rotate every few seconds in a different shuffled order each fetch,
+/// and progress steps advancing while we wait.
+class _FetchingOverlay extends StatefulWidget {
+  const _FetchingOverlay();
+  @override
+  State<_FetchingOverlay> createState() => _FetchingOverlayState();
+}
+
+class _FetchingOverlayState extends State<_FetchingOverlay> {
+  static const _texts = [
+    'لحظات وبنجيب ليك القطعة بسعرها ومقاساتها',
+    'بنفتش ليك في شي إن هسي، خليك معانا',
+    'قربنا، بنتأكد من السعر والمقاسات المتوفرة',
+    'قطعتك في الطريق، ثواني بس',
+    'بنراجع الصورة واللون عشان توصلك زي ما اخترتيها',
+    'أحياناً شي إن بياخد وقته، لكن بنجيبها ليك',
+  ];
+  static const _steps = ['فتح صفحة القطعة', 'قراءة السعر', 'المقاسات والألوان'];
+  late final List<String> _order = List.of(_texts)..shuffle();
+  int _i = 0;
+  Timer? _t;
+  @override
+  void initState() {
+    super.initState();
+    _t = Timer.periodic(const Duration(milliseconds: 2600), (_) {
+      if (mounted) setState(() => _i++);
+    });
+  }
+  @override
+  void dispose() { _t?.cancel(); super.dispose(); }
+  @override
+  Widget build(BuildContext context) {
+    final step = math.min(_i, _steps.length - 1);
+    return Column(mainAxisSize: MainAxisSize.min, children: [
+      const _FlyingDove(),
+      const SizedBox(height: 20),
+      AnimatedSwitcher(
+        duration: const Duration(milliseconds: 450),
+        child: Text(_order[_i % _order.length],
+            key: ValueKey(_i),
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: _muted, fontSize: 15)),
+      ),
+      const SizedBox(height: 22),
+      Row(mainAxisSize: MainAxisSize.min, children: [
+        for (var k = 0; k < _steps.length; k++) ...[
+          if (k > 0) const SizedBox(width: 18),
+          Column(children: [
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 400),
+              width: 26, height: 26,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: k <= step ? _plum : Colors.white,
+                border: Border.all(color: _gold),
+              ),
+              child: Icon(k < step ? Icons.check : Icons.circle,
+                  size: k < step ? 15 : 8,
+                  color: k <= step ? Colors.white : _gold),
+            ),
+            const SizedBox(height: 6),
+            Text(_steps[k],
+                style: TextStyle(
+                    fontSize: 11,
+                    color: k <= step ? _plum : _muted,
+                    fontWeight: k == step ? FontWeight.w700 : FontWeight.w400)),
+          ]),
+        ],
+      ]),
+    ]);
+  }
 }
