@@ -252,12 +252,21 @@ const _extractJs = r'''
   // Real colour options with swatch images: structured sale-attr data
   // first (attr_value_name + attr_value_image), DOM swatches second.
   const colorMap = new Map();
+  // A colour name must contain a real colour word (EN or AR). This rejects
+  // seller/store names (e.g. 'CHEN LIANGLING') leaking from page data.
+  const colorWords = /black|white|grey|gray|silver|gold|beige|brown|tan|khaki|cream|ivory|apricot|pink|rose|red|burgundy|maroon|wine|purple|violet|lilac|lavender|blue|navy|teal|turquoise|green|olive|mint|yellow|mustard|orange|coral|peach|nude|champagne|bronze|copper|multicolor|multi|colorblock|floral|print|stripe|plaid|check|denim|wash|أسود|أبيض|رمادي|فضي|ذهبي|بيج|بني|كريمي|وردي|أحمر|عنابي|خمري|بنفسجي|ليلكي|أزرق|كحلي|أخضر|زيتوني|أصفر|برتقالي|خوخي|مشجر|مخطط/i;
+  const isColorName = (n) => !!n && n.length <= 40 &&
+    !/seller|store|shop|brand|shein|club|trend/i.test(n) &&
+    colorWords.test(n);
   const addColor = (name, img) => {
     name = (name || '').trim();
-    if (!name || name.length > 40) return;
+    if (!isColorName(name)) return;
     let u = (img || '').replace(/\\\//g, '/').trim();
     if (u.startsWith('//')) u = 'https:' + u;
-    if (!/^https?:/.test(u)) u = '';
+    // Swatch must be a real image URL, never placeholder/logo/banner.
+    if (!/^https?:/.test(u) ||
+        /logo|favicon|icon|sprite|avatar|placeholder|blank|banner|promo/i.test(u) ||
+        !/\.(jpe?g|png|webp)(\?|$)/i.test(u)) u = '';
     const prev = colorMap.get(name.toLowerCase());
     if (!prev || (!prev.image && u)) {
       colorMap.set(name.toLowerCase(), {name: name, image: u});
@@ -278,10 +287,6 @@ const _extractJs = r'''
           }
         });
       }
-      // Single colour-value objects carrying their own swatch image.
-      if (node.attr_value_name && (node.attr_value_image || node.color_image)) {
-        addColor(node.attr_value_name, node.attr_value_image || node.color_image);
-      }
       Object.values(node).forEach((v) => {
         if (v && typeof v === 'object') walkColors(v, depth + 1);
       });
@@ -291,7 +296,7 @@ const _extractJs = r'''
   try { walkColors(window.productIntroData, 0); } catch (_) {}
   if (colorMap.size === 0) {
     document.querySelectorAll(
-      '[class*="color"] img,[class*="Color"] img,[class*="swatch"] img,[class*="attr"] img'
+      '[class*="color"] img,[class*="Color"] img,[class*="swatch"] img'
     ).forEach((im) => {
       const r = im.getBoundingClientRect();
       if (r.top > 2400 || r.width > 160) return;
@@ -299,10 +304,6 @@ const _extractJs = r'''
         (im.closest('[title]') || {}).title || '';
       addColor(name, im.currentSrc || im.src || im.getAttribute('data-src') || '');
     });
-  }
-  if (colorMap.size === 0) {
-    const colorRe = /"color"\s*:\s*"([^"]{2,30})"/gi;
-    let cm; while ((cm = colorRe.exec(html)) !== null && colorMap.size < 8) addColor(cm[1], '');
   }
   const colorOptions = Array.from(colorMap.values());
   const url = location.href;
@@ -342,7 +343,7 @@ const _extractJs = r'''
     if (!u || typeof u !== 'string') return;
     u = u.replace(/\\\//g, '/').trim();
     if (u.startsWith('//')) u = 'https:' + u;
-    if (!/^https?:/.test(u) || /logo|favicon|icon|sprite|avatar/i.test(u)) return;
+    if (!/^https?:/.test(u) || /logo|favicon|icon|sprite|avatar|banner|promo|trend|club|campaign|coupon|store|seller|shop[-_]|header|footer/i.test(u)) return;
     if (!/\.(jpe?g|png|webp)(\?|$)/i.test(u)) return;
     const clean = u.split('?')[0];
     const k = imgKey(clean);
@@ -353,7 +354,7 @@ const _extractJs = r'''
   addImg(image);
   // 1) Structured page data for THIS product: walk gbProductDetail /
   // productIntroData, collecting gallery arrays (detail_image etc.).
-  const galleryKeys = /^(detail_image|detail_images|goods_imgs|product_imgs|image_list|images|imgs|origin_image|original_img|goods_img|image_url|img_url|main_image)$/i;
+  const galleryKeys = /^(detail_image|detail_images|goods_imgs|product_imgs|origin_image|original_img|goods_img)$/i;
   const walk = (node, depth) => {
     if (!node || depth > 8 || imgMap.size >= 12) return;
     if (Array.isArray(node)) { node.forEach((n) => walk(n, depth + 1)); return; }
@@ -361,6 +362,7 @@ const _extractJs = r'''
       const nid = String(node.goods_id || node.goodsId || '');
       if (nid && gid && nid !== gid) return; // recommended/other product
       Object.keys(node).forEach((k) => {
+        if (/promo|banner|trend|club|campaign|coupon|recommend|store|seller|shop|advert/i.test(k)) return;
         const v = node[k];
         if (galleryKeys.test(k)) {
           if (typeof v === 'string') addImg(v);
@@ -384,7 +386,8 @@ const _extractJs = r'''
   const gallerySels = '[class*="swiper"] img,[class*="carousel"] img,[class*="product-intro"] img,[class*="main-image"] img,[class*="thumbnail"] img,[class*="gallery"] img';
   document.querySelectorAll(gallerySels).forEach((im) => {
     const r = im.getBoundingClientRect();
-    if (r.top > 2400) return;
+    if (r.top > 1600 || r.width < 40) return;
+    if (im.closest('[class*="banner"],[class*="promo"],[class*="trend"],[class*="club"],[class*="campaign"],[class*="recommend"],header,footer')) return;
     let best = im.currentSrc || im.src || im.getAttribute('data-src') || '';
     const ss = im.getAttribute('srcset') || '';
     ss.split(',').forEach((part) => {

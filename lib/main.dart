@@ -123,6 +123,15 @@ final catalogue = <Product>[
   _p('s3','صندل مطرز مريح','accessories-7.jpg',52,76,'أحذية',4.6,143,''),
   _p('b3','شنطة كبيرة عملية','accessories-8.jpg',88,126,'شنط',4.7,264,''),
   _p('j3','إكسسوارات شعر كريستال','accessories-9.jpg',29,45,'إكسسوارات',4.7,731,''),
+  _p('s4','حذاء باليه وردي','accessories-4.jpg',58,84,'أحذية',4.6,264,'جديد'),
+  _p('s5','حذاء كعب عريض بيج','accessories-5.jpg',79,115,'أحذية',4.7,341,''),
+  _p('s6','سنيكرز أبيض مريح','accessories-6.jpg',88,129,'أحذية',4.8,512,'الأكثر طلباً'),
+  _p('b4','شنطة كروس صغيرة','accessories-7.jpg',64,92,'شنط',4.7,298,''),
+  _p('b5','شنطة كتف جلدية','accessories-8.jpg',98,142,'شنط',4.8,433,'جديد'),
+  _p('b6','كلاتش ذهبي للسهرة','accessories-9.jpg',71,104,'شنط',4.6,187,''),
+  _p('j4','طقم مجوهرات لؤلؤ','accessories-1.jpg',39,59,'إكسسوارات',4.7,356,''),
+  _p('j5','سوار ذهبي أنيق','accessories-2.jpg',34,52,'إكسسوارات',4.6,221,'جديد'),
+  _p('j6','أقراط كريستال','accessories-3.jpg',27,44,'إكسسوارات',4.8,489,'الأكثر طلباً'),
   _p('k1','فستان بناتي وردي','kids-1.jpg',64,92,'أطفال',4.9,356,'الأكثر طلباً'),
   _p('k2','طقم أولادي بيج','kids-2.jpg',78,110,'أطفال',4.7,198,''),
   _p('k3','رومبر بيبي محبوك','kids-3.jpg',42,63,'أطفال',4.8,287,''),
@@ -2181,25 +2190,109 @@ class _ShellState extends State<Shell> {
 class CategoryPage extends StatelessWidget {
   final String title;
   final List<Product> products;
-  const CategoryPage({super.key, required this.title, required this.products});
+  final String category;
+  final Future<void> Function(String id)? onFetch;
+  const CategoryPage(
+      {super.key,
+      required this.title,
+      required this.products,
+      this.category = '',
+      this.onFetch});
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text(title, style: head(25, plum))),
-    body: products.isEmpty
-        ? emptyState(Icons.search_off_rounded, 'ما لقينا قطع مطابقة',
-            'جرّبي كلمة تانية، أو الصقي رابط القطعة أو Item ID في الرئيسية')
-        : GridView.builder(
-            padding: const EdgeInsets.all(18),
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 2, mainAxisSpacing: 16, crossAxisSpacing: 16,
-              childAspectRatio: 0.56,
-            ),
-            itemCount: products.length,
-            itemBuilder: (_, i) => RiseIn(
-                index: i % 6,
-                child: ProductCard(products[i], width: double.infinity)),
-          ),
-  );
+  Widget build(BuildContext context) {
+    final curated =
+        category.isEmpty ? const <(String, String, String)>[] : curatedForToday(category);
+    return Scaffold(
+      appBar: AppBar(title: Text(title, style: head(25, plum))),
+      body: products.isEmpty && curated.isEmpty
+          ? emptyState(Icons.search_off_rounded, 'ما لقينا قطع مطابقة',
+              'جرّبي كلمة تانية، أو الصقي رابط القطعة أو Item ID في الرئيسية')
+          : CustomScrollView(slivers: [
+              if (curated.isNotEmpty) ...[
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
+                    child: Text('مختارات شي إن لليوم',
+                        style: head(21, plum)),
+                  ),
+                ),
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                    child: Text(
+                        'قطع حقيقية من قسم $category تتغير كل يوم، اضغطي ونجيبها ليك بسعرها الحالي',
+                        style: const TextStyle(color: muted, height: 1.6)),
+                  ),
+                ),
+                SliverPadding(
+                  padding: const EdgeInsets.symmetric(horizontal: 18),
+                  sliver: SliverGrid.builder(
+                    gridDelegate:
+                        const SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: 2,
+                      mainAxisSpacing: 14,
+                      crossAxisSpacing: 14,
+                      childAspectRatio: 1.15,
+                    ),
+                    itemCount: curated.length,
+                    itemBuilder: (_, i) {
+                      final it = curated[i];
+                      return Pressable(
+                        onTap: onFetch == null ? null : () => onFetch!(it.$1),
+                        child: Container(
+                          padding: const EdgeInsets.all(16),
+                          decoration: BoxDecoration(
+                            gradient: plumGradient,
+                            borderRadius: BorderRadius.circular(24),
+                          ),
+                          child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Icon(Icons.checkroom_rounded,
+                                    color: Color(0xFFFFE9D6), size: 28),
+                                const Spacer(),
+                                Text(it.$2,
+                                    style: const TextStyle(
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 16)),
+                                Text('${it.$3} · اضغطي للسعر الحالي',
+                                    style: const TextStyle(
+                                        color: Color(0xFFFFE9D6),
+                                        fontSize: 12)),
+                              ]),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 22, 20, 4),
+                    child: Text('من تشكيلة قُمرية', style: head(21, plum)),
+                  ),
+                ),
+              ],
+              SliverPadding(
+                padding: const EdgeInsets.all(18),
+                sliver: SliverGrid.builder(
+                  gridDelegate:
+                      const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 2,
+                    mainAxisSpacing: 16,
+                    crossAxisSpacing: 16,
+                    childAspectRatio: 0.56,
+                  ),
+                  itemCount: products.length,
+                  itemBuilder: (_, i) => RiseIn(
+                      index: i % 6,
+                      child:
+                          ProductCard(products[i], width: double.infinity)),
+                ),
+              ),
+            ]),
+    );
+  }
 }
 
 class HomePage extends StatefulWidget {
@@ -2208,22 +2301,86 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-/// Curated real SHEIN modest dresses/abayas (goods_ids). Rotates daily;
-/// tapping fetches the live product via the resolver. Grow by adding ids.
+/// Curated real SHEIN products per category (goods_ids from live
+/// listings). Rotates daily; tapping fetches the live product/price
+/// via the resolver. Grow by adding ids per category.
 const curatedSheinPool = <(String, String, String)>[
+  // عبايات
   ('47180113', 'عباية دانتيل محتشمة', 'عبايات'),
   ('277962345', 'عباية سوداء واسعة', 'عبايات'),
   ('56627394', 'عباية تطريز عربي', 'عبايات'),
-  ('38376535', 'فستان عربي محتشم', 'فساتين'),
-  ('583053172', 'قفطان مطرز للمناسبات', 'فساتين'),
   ('519336237', 'طقم خمار وعباية', 'عبايات'),
-  ('455705360', 'فستان ساتان محتشم', 'فساتين'),
   ('525915410', 'عباية بليسيه واسعة', 'عبايات'),
   ('487256314', 'طقم خمار وعباية واسعة', 'عبايات'),
   ('222912004', 'عباية مفتوحة مع حجاب', 'عبايات'),
   ('452208450', 'عباية بغطاء رأس', 'عبايات'),
   ('43983092', 'طقم عباية كيمونو', 'عبايات'),
+  ('33426100', 'عباية مشجرة بأكمام واسعة', 'عبايات'),
+  ('31702968', 'عباية مطرزة أنيقة', 'عبايات'),
+  ('49722217', 'عباية مشجرة محتشمة', 'عبايات'),
+  ('33988652', 'جلابية مطبوعة طويلة', 'عبايات'),
+  ('28338183', 'عباية سوداء بتطريز', 'عبايات'),
+  ('12377274', 'طقم عباية وفستان', 'عبايات'),
+  // فساتين
+  ('38376535', 'فستان عربي محتشم', 'فساتين'),
+  ('583053172', 'قفطان مطرز للمناسبات', 'فساتين'),
+  ('455705360', 'فستان ساتان محتشم', 'فساتين'),
+  ('63413374', 'فستان عربي بدانتيل', 'فساتين'),
+  ('33495395', 'فستان يومي واسع', 'فساتين'),
+  ('18786876', 'قفطان مشجر واسع', 'فساتين'),
+  ('28432821', 'فستان مخطط بأكمام واسعة', 'فساتين'),
+  ('31006530', 'جلابية مطرزة ملونة', 'فساتين'),
+  ('41621117', 'فستان ماكسي مشجر', 'فساتين'),
+  ('40971626', 'فستان ماكسي متدرج', 'فساتين'),
+  ('486451017', 'فستان ماكسي بدانتيل', 'فساتين'),
+  // أحذية
+  ('30563623', 'سنيكرز كاجوال مريح', 'أحذية'),
+  ('553417355', 'حذاء رياضي وردي', 'أحذية'),
+  ('27272838', 'حذاء مسطح أنيق', 'أحذية'),
+  ('31839162', 'حذاء مسطح مطرز', 'أحذية'),
+  ('23651421', 'حذاء كعب للسهرة', 'أحذية'),
+  ('92764358', 'لوفرز مريح يومي', 'أحذية'),
+  ('37867658', 'حذاء مشي مريح', 'أحذية'),
+  ('34182548', 'سنيكرز صيفي خفيف', 'أحذية'),
+  ('34753297', 'حذاء ماء خفيف', 'أحذية'),
+  // شنط
+  ('36135678', 'شنطة كتف واسعة عملية', 'شنط'),
+  ('37825028', 'طقم شنط بنقشة جلد', 'شنط'),
+  ('35900310', 'شنطة صغيرة لامعة', 'شنط'),
+  ('476861198', 'شنطة مربعة أنيقة', 'شنط'),
+  ('17939021', 'شنطة كروس عتيقة', 'شنط'),
+  // إكسسوارات
+  ('39063339', 'طقم مجوهرات ورد ذهبي', 'إكسسوارات'),
+  ('495296294', 'طقم كريستال برقوقي', 'إكسسوارات'),
+  ('39386854', 'طقم سلسلة وأقراط ذهبي', 'إكسسوارات'),
+  ('41716074', 'طقم مجوهرات قطرة', 'إكسسوارات'),
+  ('38770098', 'طقم كريستال وردي', 'إكسسوارات'),
+  ('73797137', 'طقم لؤلؤ بسيط', 'إكسسوارات'),
+  ('504097411', 'طقم بوهيمي بورق قيقب', 'إكسسوارات'),
+  ('545046093', 'طقم مجوهرات فاخر', 'إكسسوارات'),
+  ('37419929', 'طقم هندسي ذهبي', 'إكسسوارات'),
+  // أطفال
+  ('36025814', 'فستان بناتي مشجر واسع', 'أطفال'),
+  ('23997672', 'فستان بناتي مشجر بياقة', 'أطفال'),
+  ('574821972', 'فستان سهرة بناتي دانتيل', 'أطفال'),
+  ('35609622', 'فستان أميرة بناتي', 'أطفال'),
+  ('16712842', 'فستان بناتي بدانتيل', 'أطفال'),
+  ('132867462', 'فستان بناتي ساتان', 'أطفال'),
+  ('14869069', 'فستان أميرة مطرز', 'أطفال'),
+  ('29427366', 'فستان بناتي بورد ثلاثي', 'أطفال'),
+  ('30478543', 'فستان بناتي جاكار', 'أطفال'),
+  ('74428498', 'فستان بيبي ساتان', 'أطفال'),
 ];
+
+/// Today's rotating curated selection for a category (date-seeded).
+List<(String, String, String)> curatedForToday(String category,
+    {int take = 8}) {
+  final now = DateTime.now();
+  final seed = now.year * 10000 + now.month * 100 + now.day;
+  final pool = curatedSheinPool.where((e) => e.$3 == category).toList()
+    ..shuffle(math.Random(seed + category.hashCode));
+  return pool.take(take).toList();
+}
 
 class _HomePageState extends State<HomePage> {
   final codeC = TextEditingController();
@@ -2416,10 +2573,16 @@ class _HomePageState extends State<HomePage> {
     return list.take(n).toList();
   }
 
-  void openCategory(String title, List<Product> list) => Navigator.push(
-      context,
-      MaterialPageRoute(
-          builder: (_) => CategoryPage(title: title, products: list)));
+  void openCategory(String title, List<Product> list,
+          {String category = ''}) =>
+      Navigator.push(
+          context,
+          MaterialPageRoute(
+              builder: (_) => CategoryPage(
+                  title: title,
+                  products: list,
+                  category: category,
+                  onFetch: fetchInput)));
 
   void search(String q) {
     q = q.trim();
@@ -2453,15 +2616,9 @@ class _HomePageState extends State<HomePage> {
       );
       if (d == null) throw Exception('not_resolved');
       final sizes = (d['sizes'] as List?)?.cast<String>() ?? <String>[];
-      final colors = (d['colors'] as List?)?.cast<String>() ?? <String>[];
-      final colorOptions = ((d['colorOptions'] as List?) ?? const [])
-          .whereType<Map>()
-          .map((e) => {
-                'name': '${e['name'] ?? ''}',
-                'image': '${e['image'] ?? ''}',
-              })
-          .where((e) => e['name']!.isNotEmpty)
-          .toList();
+      final colorOptions = sanitizeColorOptions(
+          ((d['colorOptions'] as List?) ?? const []).whereType<Map>());
+      final colors = colorOptions.map((e) => e['name']!).toList();
       final product = Product(
         'shein-${d['goodsId'] ?? t}',
         '${d['title']}',
@@ -2755,7 +2912,8 @@ class _HomePageState extends State<HomePage> {
                     onTap: () => b.$4.isEmpty
                         ? snack(context, 'الصقي رابط قطعتك فوق ونجيبها ليك')
                         : openCategory(b.$2,
-                            catalogue.where((p) => p.category == b.$4).toList()),
+                            catalogue.where((p) => p.category == b.$4).toList(),
+                            category: b.$4),
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(26),
                       child: Stack(fit: StackFit.expand, children: [
@@ -2814,7 +2972,8 @@ class _HomePageState extends State<HomePage> {
                 index: i,
                 child: Pressable(
                   onTap: () => openCategory(cats[i].$1,
-                      catalogue.where((p) => p.category == cats[i].$1).toList()),
+                      catalogue.where((p) => p.category == cats[i].$1).toList(),
+                      category: cats[i].$1),
                   child: Column(children: [
                     Container(
                       padding: const EdgeInsets.all(3),
@@ -3044,6 +3203,44 @@ String imageIdentityKey(String u) {
   return k;
 }
 
+final _colorWords = RegExp(
+    r'black|white|grey|gray|silver|gold|beige|brown|tan|khaki|cream|ivory|apricot|pink|rose|red|burgundy|maroon|wine|purple|violet|lilac|lavender|blue|navy|teal|turquoise|green|olive|mint|yellow|mustard|orange|coral|peach|nude|champagne|bronze|copper|multicolor|multi|colorblock|floral|print|stripe|plaid|check|denim|wash|أسود|أبيض|رمادي|فضي|ذهبي|بيج|بني|كريمي|وردي|أحمر|عنابي|خمري|بنفسجي|ليلكي|أزرق|كحلي|أخضر|زيتوني|أصفر|برتقالي|خوخي|مشجر|مخطط',
+    caseSensitive: false);
+bool isColorName(String n) =>
+    n.trim().isNotEmpty &&
+    n.length <= 40 &&
+    !RegExp(r'seller|store|shop|brand|shein|club|trend',
+            caseSensitive: false)
+        .hasMatch(n) &&
+    _colorWords.hasMatch(n);
+
+/// Keep only real colour options: colour-word name + valid swatch image
+/// (or no image, shown as palette icon — never an empty/broken swatch).
+List<Map<String, String>> sanitizeColorOptions(Iterable<Map> raw) {
+  final seen = <String>{};
+  final out = <Map<String, String>>[];
+  for (final e in raw) {
+    final name = '${e['name'] ?? ''}'.trim();
+    if (!isColorName(name) || !seen.add(name.toLowerCase())) continue;
+    var img = '${e['image'] ?? ''}'.trim();
+    if (!img.startsWith('http') ||
+        RegExp(r'logo|favicon|icon|sprite|avatar|placeholder|blank|banner|promo',
+                caseSensitive: false)
+            .hasMatch(img) ||
+        !RegExp(r'\.(jpe?g|png|webp)(\?|$)', caseSensitive: false)
+            .hasMatch(img)) {
+      img = '';
+    }
+    out.add({'name': name, 'image': img});
+  }
+  return out;
+}
+
+bool isPromoImage(String u) => RegExp(
+        r'logo|favicon|icon|sprite|avatar|banner|promo|trend|club|campaign|coupon|store|seller|header|footer',
+        caseSensitive: false)
+    .hasMatch(u);
+
 List<String> dedupeImages(List<String> imgs) {
   int score(String u) {
     final m = RegExp(r'(\d{3,4})x(\d{3,4})').firstMatch(u);
@@ -3053,7 +3250,7 @@ List<String> dedupeImages(List<String> imgs) {
   final best = <String, String>{};
   final order = <String>[];
   for (final u in imgs) {
-    if (u.isEmpty) continue;
+    if (u.isEmpty || isPromoImage(u)) continue;
     final k = imageIdentityKey(u);
     if (!best.containsKey(k)) { best[k] = u; order.add(k); }
     else if (score(u) > score(best[k]!)) best[k] = u;
