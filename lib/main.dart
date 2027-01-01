@@ -76,6 +76,10 @@ Widget productImage(Product p, {double? height, double? width}) =>
         height: height,
         width: width,
         fit: BoxFit.cover,
+        cacheWidth: 720,
+        frameBuilder: (_, child, frame, wasSync) => wasSync || frame != null
+            ? child
+            : Container(height: height, color: soft),
         errorBuilder: (_, _, _) => Container(
           height: height,
           color: soft,
@@ -318,12 +322,12 @@ class _AnimatedDoveState extends State<AnimatedDove>
             final pos = loopAt(u);
             final tan = loopAt((u + 0.004).clamp(0, 1)) - loopAt((u - 0.004).clamp(0, 1));
             dx = pos.dx; dy = pos.dy;
-            flip = (tan.dx / 6).clamp(-1.0, 1.0); // mirror in turn, never squeeze
-            // Keep |scaleX| >= 0.88: a deep squeeze stretched her vertically.
-            if (flip.abs() < 0.88) flip = flip.isNegative ? -0.88 : 0.88;
+            // Mirror only, never squeeze: fractional scaleX stretched her
+            // vertically (device screenshot). Head leads, body keeps shape.
+            flip = tan.dx.isNegative ? -1.0 : 1.0;
             final pitch = math.atan2(tan.dy, tan.dx.abs());
             final bank = -0.08 * math.sin(u * math.pi * 2); // gentle lean
-            rot = (pitch * 0.35 + bank).clamp(-0.26, 0.26);
+            rot = (pitch * 0.28 + bank).clamp(-0.18, 0.18);
             // Wingbeats synced to speed: fast takeoff, glide over the top.
             flapPhase = 9.5 * u + 1.2 * math.sin(u * math.pi * 2);
             dy += 2.2 * math.sin(flapPhase * math.pi * 2); // body bob/downstroke
@@ -709,6 +713,8 @@ class Store extends ChangeNotifier {
         if (landmark.isNotEmpty) 'أقرب علامة: $landmark',
       ].where((e) => e.trim().isNotEmpty).join('، ');
   List<String> get missingCheckout => [
+        if (name.trim().split(RegExp(r'\s+')).where((e) => e.isNotEmpty).length < 2)
+          'الاسم الأول والأخير',
         if (city.trim().isEmpty) 'المدينة',
         if (district.trim().isEmpty) 'الحي',
         if (street.trim().isEmpty) 'الشارع ورقم البيت',
