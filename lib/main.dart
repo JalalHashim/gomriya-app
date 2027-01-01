@@ -2176,6 +2176,28 @@ TextStyle head(double s, [Color c = ink]) => TextStyle(
   color: c,
 );
 
+/// Added-to-cart toast with a clear tappable "الذهاب إلى السلة" button.
+void snackCart(BuildContext c, String m) {
+  final nav = Navigator.of(c);
+  ScaffoldMessenger.of(c).showSnackBar(
+    SnackBar(
+      content: Text(m, style: const TextStyle(fontWeight: FontWeight.w700)),
+      behavior: SnackBarBehavior.floating,
+      backgroundColor: plum,
+      duration: const Duration(seconds: 6),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      margin: const EdgeInsets.all(18),
+      action: SnackBarAction(
+        label: 'الذهاب إلى السلة',
+        textColor: const Color(0xFFFFE1BE),
+        onPressed: () => nav.push(
+          MaterialPageRoute(builder: (_) => const CartPage()),
+        ),
+      ),
+    ),
+  );
+}
+
 void snack(BuildContext c, String m) => ScaffoldMessenger.of(c).showSnackBar(
   SnackBar(
     content: Text(m, style: const TextStyle(fontWeight: FontWeight.w700)),
@@ -5383,11 +5405,10 @@ class _ProductPageState extends State<ProductPage> {
                             colorImage: selectedColor?['image'] ?? '',
                           );
                         }
-                        snack(
+                        snackCart(
                           context,
                           'أُضيفت إلى سلتك، مقاس $size${selectedColor == null ? '' : '، اللون ${selectedColor!['name']}'}',
                         );
-                        Navigator.pop(context);
                       },
                     ),
                   ),
