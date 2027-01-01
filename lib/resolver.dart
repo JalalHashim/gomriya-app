@@ -473,8 +473,9 @@ const _extractJs = r'''
   });
   const imgSet = Array.from(imgMap.values()).slice(0, 12);
   const bodyText = document.body ? document.body.innerText.slice(0, 4000) : '';
-  const challenge = /risk\/challenge|captcha_type/.test(url) ||
-    (/slide to verify|verify you are human|are you a robot|verification failed/i.test(bodyText) && !title);
+  const challenge = /risk\/challenge|captcha_type|\/challenge/.test(url) ||
+    !!document.querySelector('[class*="captcha"],[id*="captcha"],[class*="verify"],[class*="slider"],iframe[src*="captcha"],iframe[src*="challenge"]') ||
+    /slide to verify|verify you are human|are you a robot|verification failed|security verification|drag the slider/i.test(bodyText);
   return JSON.stringify({
     title: title, image: image, priceSar: price || 0, oldPriceSar: retail || 0,
     sizes: Array.from(sizeSet), colors: colorOptions.map((c) => c.name), colorOptions: colorOptions,
@@ -520,6 +521,8 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
   bool _reloadedIncomplete = false;
   String? _code;
   int _codeUrlIndex = 0;
+  String _lastReason = 'start';
+  int _reloads = 0;
 
   String get _userAgent => Platform.isIOS
       ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) '
@@ -649,6 +652,8 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
       _challengeRounds = 0;
       _retriedAfterChallenge = false;
       _reloadedIncomplete = false;
+      _reloads = 0;
+      _lastReason = 'manual_retry';
       _navigatedToProduct = null;
       _codeUrlIndex = 0;
       _expectedId = expectedGoodsIdOf(widget.input);
@@ -708,7 +713,8 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
       var s = raw.toString();
       if (s.startsWith('"')) s = jsonDecode(s) as String;
       d = (jsonDecode(s) as Map).cast<String, dynamic>();
-    } catch (_) {
+    } catch (e) {
+      _lastReason = 'js_error:$e';
       _extracting = false;
       _retry();
       return;
@@ -719,6 +725,18 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
     debugPrint(
       '[gomriya-resolver] url=${d['url']} id=${d['goodsId']} expected=$_expectedId title=${d['title']} price=${d['priceSar']} old=${d['oldPriceSar']} debug=${d['priceDebug']}',
     );
+    // Challenge first: never navigate/reload over a verification screen,
+    // and always reveal it so the customer can solve it.
+    if (d['challenge'] == true || _isChallengeUrl('${d['url'] ?? ''}')) {
+      _lastReason = 'challenge';
+      if (_challengeRounds >= 3) {
+        _showFailed();
+        return;
+      }
+      _showChallenge();
+      _watchChallenge();
+      return;
+    }
     final image = '${d['image'] ?? ''}'.trim();
     final pageUrl = '${d['url'] ?? ''}';
     final onProductPage =
@@ -746,8 +764,9 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
     }
     // On the exact product page but data still settling (price/image not
     // rendered yet): keep extracting in place, reload once if stuck.
-    if (onProductPage && idMatches && _attempts >= 18 && !_reloadedIncomplete) {
-      _reloadedIncomplete = true;
+    if (onProductPage && idMatches && _attempts >= 18 && _reloads < 2) {
+      _reloads++;
+      _reloadedIncomplete = _reloads >= 2;
       _attempts = 0;
       _load(_productUrl(_expectedId!));
       _scheduleExtract(const Duration(seconds: 2));
@@ -832,12 +851,14 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
       _load(_productUrl(gid));
       return;
     }
+    _lastReason = 'incomplete:title=${'${d['title'] ?? ''}'.isNotEmpty} price=${d['priceSar']} image=${image.startsWith('http')} pageId=$pageId expected=$_expectedId url=$pageUrl';
     _retry();
   }
 
   void _retry() {
     _attempts++;
-    if (_attempts > 45) {
+    debugPrint('[gomriya-resolver] retry attempt=$_attempts reason=$_lastReason expected=$_expectedId');
+    if (_attempts > 90) {
       _showFailed();
       return;
     }

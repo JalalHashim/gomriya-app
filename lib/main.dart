@@ -23,6 +23,7 @@ import 'points.dart';
 import 'coupons.dart';
 import 'splash_rotation.dart';
 import 'apple_map.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart' as gmaps;
 
 const plum = Color(0xFF5C2440);
 const terracotta = Color(0xFFB06242);
@@ -7226,7 +7227,9 @@ class _AddressPageState extends State<AddressPage> {
   final landmarkC = TextEditingController(text: store.landmark);
   final mapC = MapController();
   final appleMapC = AppleMapController();
-  bool get _useAppleMap => Platform.isIOS;
+  bool get _useGoogleMap => AppConfig.googleMapsApiKey.isNotEmpty;
+  bool get _useAppleMap => Platform.isIOS && !_useGoogleMap;
+  gmaps.GoogleMapController? _gmapC;
   LatLng pin = _safePin(store.lat, store.lng);
   static LatLng _safePin(double? lat, double? lng) {
     bool ok(double? v, double max) =>
@@ -7265,7 +7268,11 @@ class _AddressPageState extends State<AddressPage> {
 
   void _zoomBy(double delta) {
     final z = (zoom + delta).clamp(4.0, 19.0);
-    if (_useAppleMap) {
+    if (_useGoogleMap) {
+      _gmapC?.animateCamera(
+        delta > 0 ? gmaps.CameraUpdate.zoomIn() : gmaps.CameraUpdate.zoomOut(),
+      );
+    } else if (_useAppleMap) {
       appleMapC.zoomBy(delta);
     } else {
       try {
@@ -7349,7 +7356,14 @@ class _AddressPageState extends State<AddressPage> {
       pin = LatLng(pos.latitude, pos.longitude);
       gpsPoint = pin;
       zoom = 17;
-      if (_useAppleMap) {
+      if (_useGoogleMap) {
+        _gmapC?.animateCamera(
+          gmaps.CameraUpdate.newLatLngZoom(
+            gmaps.LatLng(pin.latitude, pin.longitude),
+            zoom,
+          ),
+        );
+      } else if (_useAppleMap) {
         appleMapC.move(pin.latitude, pin.longitude, zoom);
       } else {
         try {
@@ -7403,7 +7417,23 @@ class _AddressPageState extends State<AddressPage> {
               height: 320,
               child: Stack(
                 children: [
-                  if (_useAppleMap)
+                  if (_useGoogleMap)
+                    Positioned.fill(
+                      child: gmaps.GoogleMap(
+                        initialCameraPosition: gmaps.CameraPosition(
+                          target: gmaps.LatLng(pin.latitude, pin.longitude),
+                          zoom: zoom,
+                        ),
+                        myLocationEnabled: true,
+                        myLocationButtonEnabled: false,
+                        zoomControlsEnabled: false,
+                        compassEnabled: true,
+                        onMapCreated: (c) => _gmapC = c,
+                        onCameraMove: (pos) =>
+                            pin = LatLng(pos.target.latitude, pos.target.longitude),
+                      ),
+                    )
+                  else if (_useAppleMap)
                     Positioned.fill(
                       child: AppleMapView(
                         controller: appleMapC,
@@ -7546,7 +7576,7 @@ class _AddressPageState extends State<AddressPage> {
                       ),
                     ),
                   ),
-                  if (!_useAppleMap && tilesFailed)
+                  if (!_useAppleMap && !_useGoogleMap && tilesFailed)
                     Positioned(
                       left: 16,
                       right: 16,
@@ -7628,7 +7658,7 @@ class _AddressPageState extends State<AddressPage> {
                     snack(context, 'كمّلي: ${missing.join('، ')}');
                     return;
                   }
-                  if (!_useAppleMap) {
+                  if (!_useAppleMap && !_useGoogleMap) {
                     try {
                       final c = mapC.camera.center;
                       if (c.latitude.isFinite && c.longitude.isFinite) pin = c;

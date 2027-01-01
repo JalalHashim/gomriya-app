@@ -2,6 +2,7 @@ import Flutter
 import UIKit
 import Vision
 import MapKit
+import GoogleMaps
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
@@ -9,6 +10,11 @@ import MapKit
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    // Google Maps key: replace placeholder with the real iOS key.
+    let googleMapsKey = "REPLACE_WITH_GOOGLE_MAPS_API_KEY"
+    if !googleMapsKey.hasPrefix("REPLACE_") {
+      GMSServices.provideAPIKey(googleMapsKey)
+    }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
