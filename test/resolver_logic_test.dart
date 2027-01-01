@@ -3,17 +3,24 @@ import 'package:gomriya/resolver.dart';
 
 void main() {
   test('jeans Item ID direct product page', () {
-    expect(sheinUrlFor('74142521'),
-        'https://www.shein.com/sa/product-p-74142521.html');
+    expect(
+      sheinUrlFor('74142521'),
+      'https://www.shein.com/sa/product-p-74142521.html',
+    );
     expect(expectedGoodsIdOf('74142521'), '74142521');
-    expect(sheinUrlFor('Item ID: 74142521'),
-        'https://www.shein.com/sa/product-p-74142521.html');
+    expect(
+      sheinUrlFor('Item ID: 74142521'),
+      'https://www.shein.com/sa/product-p-74142521.html',
+    );
   });
   test('product link strict id', () {
-    const link = 'https://www.shein.com/sa/Jeans-p-74142521.html?goods_id=74142521';
+    const link =
+        'https://www.shein.com/sa/Jeans-p-74142521.html?goods_id=74142521';
     expect(expectedGoodsIdOf(link), '74142521');
-    expect(sheinUrlFor(link),
-        'https://www.shein.com/sa/product-p-74142521.html');
+    expect(
+      sheinUrlFor(link),
+      'https://www.shein.com/sa/product-p-74142521.html',
+    );
   });
   test('onelink loaded as-is for redirect', () {
     const link = 'https://onelink.shein.com/65/abc123';
@@ -25,25 +32,47 @@ void main() {
     expect(expectedGoodsIdOf('PQWRT53'), isNull);
   });
   test('onelink final URL id extracted', () {
-    const u='https://m.shein.com/ar-en/Jeans-p-74142521-cat-1934.html?share_from=null';
-    expect(goodsIdOf(u),'74142521');
-    expect(sheinUrlFor(u),'https://www.shein.com/sa/product-p-74142521.html');
+    const u =
+        'https://m.shein.com/ar-en/Jeans-p-74142521-cat-1934.html?share_from=null';
+    expect(goodsIdOf(u), '74142521');
+    expect(sheinUrlFor(u), 'https://www.shein.com/sa/product-p-74142521.html');
   });
   test('code alternates', () {
-    expect(shortCodeOf('PQWRT53'),'PQWRT53');
+    expect(shortCodeOf('PQWRT53'), 'PQWRT53');
     expect(codeSearchUrls('PQWRT53').length, greaterThan(2));
   });
   test('full share text extracts onelink only', () {
-    const share='بنطلون جينز واسع اكتشفي المزيد https://onelink.shein.com/65/6czfom7izkfa?shc=2_RzbCQUzmObk';
-    expect(sheinUrlFor(share),'https://onelink.shein.com/65/6czfom7izkfa?shc=2_RzbCQUzmObk');
+    const share =
+        'بنطلون جينز واسع اكتشفي المزيد https://onelink.shein.com/65/6czfom7izkfa?shc=2_RzbCQUzmObk';
+    expect(
+      sheinUrlFor(share),
+      'https://onelink.shein.com/65/6czfom7izkfa?shc=2_RzbCQUzmObk',
+    );
     expect(expectedGoodsIdOf(share), isNull);
   });
   test('long browser product URL', () {
-    const u='https://m.shein.com/ar-en/Casual-Jeans-p-74142521-cat-1934.html?share_from=null&ref=m';
-    expect(sheinUrlFor(u),'https://www.shein.com/sa/product-p-74142521.html');
+    const u =
+        'https://m.shein.com/ar-en/Casual-Jeans-p-74142521-cat-1934.html?share_from=null&ref=m';
+    expect(sheinUrlFor(u), 'https://www.shein.com/sa/product-p-74142521.html');
+  });
+  test('exact product accepted despite canonical mismatch', () {
+    final d = <String, dynamic>{
+      'title': 'Wide Leg Jeans',
+      'image': '',
+      'images': ['https://img.shein.com/jeans.jpg'],
+      'priceSar': 72,
+      'url': 'https://www.shein.com/sa/Jeans-p-74142521-cat-1934.html',
+      'canonical': 'https://www.shein.com/us/product-p-99999999.html',
+      'goodsId': '74142521',
+    };
+    expect(isAcceptableProductData(d, '74142521'), isTrue);
+    expect(isAcceptableProductData(d, '12345678'), isFalse);
+    expect(isAcceptableProductData({...d, 'priceSar': 0}, '74142521'), isFalse);
   });
   test('generic homepage rejected', () {
-    expect(isProductData("SHEIN | Women's Fashion Online Shopping", 'x/logo.png'),
-        isFalse);
+    expect(
+      isProductData("SHEIN | Women's Fashion Online Shopping", 'x/logo.png'),
+      isFalse,
+    );
   });
 }

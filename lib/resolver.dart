@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform;
 import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
@@ -49,10 +50,11 @@ String? sheinUrlFor(String rawInput) {
   // Numeric Item ID (what customers actually find in the SHEIN app, e.g.
   // 74142521, possibly labelled "Item ID: 74142521") is the goods_id:
   // open the product page directly.
-  final itemId = RegExp(r'(?:item[\s_-]*id|goods[\s_-]*id)[:\s#]*(\d{6,12})',
-              caseSensitive: false)
-          .firstMatch(raw)
-          ?.group(1) ??
+  final itemId =
+      RegExp(
+        r'(?:item[\s_-]*id|goods[\s_-]*id)[:\s#]*(\d{6,12})',
+        caseSensitive: false,
+      ).firstMatch(raw)?.group(1) ??
       RegExp(r'^\d{6,12}$').firstMatch(raw)?.group(0);
   if (itemId != null) return _productUrl(itemId);
   // Short code / SKU: search, but extraction is strict — accepted only
@@ -76,10 +78,10 @@ String? expectedGoodsIdOf(String rawInput) {
   final fromLink = goodsIdOf(urlOnly ?? raw);
   if (fromLink != null) return fromLink;
   if (urlOnly != null) return null; // onelink: id learned from redirect
-  return RegExp(r'(?:item[\s_-]*id|goods[\s_-]*id)[:\s#]*(\d{6,12})',
-              caseSensitive: false)
-          .firstMatch(raw)
-          ?.group(1) ??
+  return RegExp(
+        r'(?:item[\s_-]*id|goods[\s_-]*id)[:\s#]*(\d{6,12})',
+        caseSensitive: false,
+      ).firstMatch(raw)?.group(1) ??
       RegExp(r'^\d{6,12}$').firstMatch(raw)?.group(0);
 }
 
@@ -93,19 +95,19 @@ String? goodsIdOf(String s) =>
 /// Alternate search URLs for a short code, tried in order when one lands
 /// on the generic homepage (seen live for PQWRT53 on www pdsearch).
 List<String> codeSearchUrls(String code) => [
-      'https://www.shein.com/sa/pdsearch/$code/',
-      'https://m.shein.com/sa/pdsearch/$code/',
-      'https://www.shein.com/sa/search?keywords=$code',
-      'https://m.shein.com/ar-en/pdsearch/$code/',
-    ];
+  'https://www.shein.com/sa/pdsearch/$code/',
+  'https://m.shein.com/sa/pdsearch/$code/',
+  'https://www.shein.com/sa/search?keywords=$code',
+  'https://m.shein.com/ar-en/pdsearch/$code/',
+];
 
 String? shortCodeOf(String rawInput) {
   if (expectedGoodsIdOf(rawInput) != null) return null;
   if (rawInput.contains('http')) return null;
-  return RegExp(r'\b(?:[A-Za-z0-9]{6,10}|(?:sz|sw|sh)[a-z0-9]{10,})\b',
-          caseSensitive: false)
-      .firstMatch(rawInput.trim())
-      ?.group(0);
+  return RegExp(
+    r'\b(?:[A-Za-z0-9]{6,10}|(?:sz|sw|sh)[a-z0-9]{10,})\b',
+    caseSensitive: false,
+  ).firstMatch(rawInput.trim())?.group(0);
 }
 
 /// Generic SHEIN homepage/landing data must never be shown as a product
@@ -118,10 +120,36 @@ bool isProductData(String title, String image) {
       t.contains('shop seasonal') ||
       t.contains('best selling dresses') ||
       t == 'shein' ||
-      t.startsWith('shein |')) return false;
+      t.startsWith('shein |'))
+    return false;
   final img = image.toLowerCase();
   if (img.contains('logo') || img.contains('favicon')) return false;
   return true;
+}
+
+/// Whether extracted data is the exact product the customer asked for.
+/// The URL's own goods_id is authoritative; a differing canonical (SHEIN
+/// often canonicalises to another storefront) must not reject the exact
+/// product page she is looking at. Image may come from the gallery list.
+bool isAcceptableProductData(Map<String, dynamic> d, String? expectedId) {
+  final title = '${d['title'] ?? ''}'.trim();
+  var image = '${d['image'] ?? ''}'.trim();
+  if (!image.startsWith('http')) {
+    final imgs = (d['images'] as List?) ?? const [];
+    for (final e in imgs) {
+      if ('$e'.startsWith('http')) {
+        image = '$e';
+        break;
+      }
+    }
+  }
+  final price = (d['priceSar'] as num?)?.toDouble() ?? 0;
+  final pageId =
+      goodsIdOf('${d['url'] ?? ''}') ??
+      (('${d['goodsId'] ?? ''}').isNotEmpty ? '${d['goodsId']}' : null);
+  if (pageId == null) return false;
+  if (expectedId != null && pageId != expectedId) return false;
+  return isProductData(title, image) && image.startsWith('http') && price > 0;
 }
 
 bool _isChallengeUrl(String? url) =>
@@ -489,15 +517,16 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
   String? _expectedId;
   String? _navigatedToProduct;
   bool _retriedAfterChallenge = false;
+  bool _reloadedIncomplete = false;
   String? _code;
   int _codeUrlIndex = 0;
 
   String get _userAgent => Platform.isIOS
       ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) '
-          'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 '
-          'Mobile/15E148 Safari/604.1'
+            'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 '
+            'Mobile/15E148 Safari/604.1'
       : 'Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 '
-          '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+            '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 
   @override
   void initState() {
@@ -519,41 +548,57 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setUserAgent(_userAgent)
       ..setBackgroundColor(_cream)
-      ..setNavigationDelegate(NavigationDelegate(
-        onPageStarted: (url) {
-          if (_isChallengeUrl(url)) _showChallenge();
-        },
-        onPageFinished: (url) {
-          if (_done || _failed) return;
-          if (_isChallengeUrl(url)) {
-            _showChallenge();
-            _watchChallenge();
-          } else if (_challengeVisible) {
-            // Challenge solved and SHEIN moved on: let cookies settle.
-            _onChallengeSolved();
-          } else {
-            _scheduleExtract(const Duration(milliseconds: 1200));
-          }
-        },
-        onWebResourceError: (_) {},
-      ));
+      ..setNavigationDelegate(
+        NavigationDelegate(
+          onPageStarted: (url) {
+            if (_isChallengeUrl(url)) _showChallenge();
+          },
+          onPageFinished: (url) {
+            if (_done || _failed) return;
+            if (_isChallengeUrl(url)) {
+              _showChallenge();
+              _watchChallenge();
+            } else if (_challengeVisible) {
+              // Challenge solved and SHEIN moved on: let cookies settle.
+              _onChallengeSolved();
+            } else {
+              _scheduleExtract(const Duration(milliseconds: 1200));
+            }
+          },
+          onUrlChange: (change) {
+            final url = change.url;
+            if (_done || _failed) return;
+            if (_isChallengeUrl(url)) {
+              _showChallenge();
+            } else if (_challengeVisible) {
+              _onChallengeSolved();
+            } else {
+              _scheduleExtract(const Duration(milliseconds: 900));
+            }
+          },
+          onWebResourceError: (_) {},
+        ),
+      );
 
     // Android: accept third-party cookies (SHEIN risk check sets its pass
     // cookie cross-site) and DOM storage is on by default in the plugin.
     final platform = _controller.platform;
     if (platform is AndroidWebViewController) {
       AndroidWebViewCookieManager(
-              AndroidWebViewCookieManagerCreationParams.fromPlatformWebViewCookieManagerCreationParams(
-                  const PlatformWebViewCookieManagerCreationParams()))
-          .setAcceptThirdPartyCookies(platform, true);
+        AndroidWebViewCookieManagerCreationParams.fromPlatformWebViewCookieManagerCreationParams(
+          const PlatformWebViewCookieManagerCreationParams(),
+        ),
+      ).setAcceptThirdPartyCookies(platform, true);
       platform.setMediaPlaybackRequiresUserGesture(false);
     }
 
-    _controller.clearCache();
+    // Never clear cache/cookies: SHEIN's pass cookie from a solved check
+    // must survive, or every fetch bounces back into verification.
     if (_targetUrl == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _showFailed());
     } else {
       _load(_targetUrl!);
+      _scheduleExtract(const Duration(seconds: 2));
     }
     _armDeadline();
   }
@@ -565,9 +610,10 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
   }
 
   void _load(String url) {
-    _controller.loadRequest(Uri.parse(url), headers: const {
-      'Accept-Language': 'ar-SA,ar;q=0.9,en;q=0.8',
-    });
+    _controller.loadRequest(
+      Uri.parse(url),
+      headers: const {'Accept-Language': 'ar-SA,ar;q=0.9,en;q=0.8'},
+    );
   }
 
   @override
@@ -591,7 +637,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
     _deadline?.cancel();
     setState(() {
       _failed = true;
-      _challengeVisible = true; // keep WebView visible behind the retry card
+      _challengeVisible = false; // SHEIN page must not stay visible/stuck
     });
   }
 
@@ -602,6 +648,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
       _attempts = 0;
       _challengeRounds = 0;
       _retriedAfterChallenge = false;
+      _reloadedIncomplete = false;
       _navigatedToProduct = null;
       _codeUrlIndex = 0;
       _expectedId = expectedGoodsIdOf(widget.input);
@@ -655,7 +702,9 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
     _extracting = true;
     Map<String, dynamic> d;
     try {
-      final raw = await _controller.runJavaScriptReturningResult(_extractJs);
+      final raw = await _controller
+          .runJavaScriptReturningResult(_extractJs)
+          .timeout(const Duration(seconds: 8));
       var s = raw.toString();
       if (s.startsWith('"')) s = jsonDecode(s) as String;
       d = (jsonDecode(s) as Map).cast<String, dynamic>();
@@ -667,24 +716,41 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
     _extracting = false;
     if (_done || !mounted) return;
 
-    debugPrint('[gomriya-resolver] url=${d['url']} id=${d['goodsId']} expected=$_expectedId title=${d['title']} price=${d['priceSar']} old=${d['oldPriceSar']} debug=${d['priceDebug']}');
-    final title = '${d['title'] ?? ''}'.trim();
+    debugPrint(
+      '[gomriya-resolver] url=${d['url']} id=${d['goodsId']} expected=$_expectedId title=${d['title']} price=${d['priceSar']} old=${d['oldPriceSar']} debug=${d['priceDebug']}',
+    );
     final image = '${d['image'] ?? ''}'.trim();
-    final price = (d['priceSar'] as num?)?.toDouble() ?? 0;
     final pageUrl = '${d['url'] ?? ''}';
-    final onProductPage = pageUrl.contains('product-p-') || goodsIdOf(pageUrl) != null;
+    final onProductPage =
+        pageUrl.contains('product-p-') || goodsIdOf(pageUrl) != null;
     // Strict identity: the page's own id (URL/canonical) must be the id
     // from the customer's input. For onelink share links the id is learned
     // from the redirect's final URL, then locked in.
     final pageId = goodsIdOf(pageUrl) ?? goodsIdOf('${d['canonical'] ?? ''}');
     if (_expectedId == null && pageId != null) _expectedId = pageId;
     final idMatches = _expectedId != null && pageId == _expectedId;
-    if (onProductPage &&
-        idMatches &&
-        isProductData(title, image) &&
-        image.startsWith('http') &&
-        price > 0) {
+    if (isAcceptableProductData(d, _expectedId)) {
+      // Normalise so the product page always has image + id.
+      if (!image.startsWith('http')) {
+        final imgs = (d['images'] as List?) ?? const [];
+        for (final e in imgs) {
+          if ('$e'.startsWith('http')) {
+            d['image'] = '$e';
+            break;
+          }
+        }
+      }
+      d['goodsId'] = pageId ?? _expectedId;
       _finish(d);
+      return;
+    }
+    // On the exact product page but data still settling (price/image not
+    // rendered yet): keep extracting in place, reload once if stuck.
+    if (onProductPage && idMatches && _attempts >= 18 && !_reloadedIncomplete) {
+      _reloadedIncomplete = true;
+      _attempts = 0;
+      _load(_productUrl(_expectedId!));
+      _scheduleExtract(const Duration(seconds: 2));
       return;
     }
     // Short code: search page may list the exact result, or bounce to
@@ -700,10 +766,12 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
           break;
         }
       }
-      final onSearch = pageUrl.contains('pdsearch') ||
+      final onSearch =
+          pageUrl.contains('pdsearch') ||
           pageUrl.contains('search') ||
           pageUrl.toLowerCase().contains(_code!.toLowerCase());
-      final pick = exact ??
+      final pick =
+          exact ??
           (onSearch && cands.isNotEmpty && cands.first is Map
               ? cands.first as Map
               : null);
@@ -780,90 +848,110 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('بنجيب قطعتك',
-            style:
-                TextStyle(fontFamily: 'ElMessiri', color: _plum, fontSize: 20)),
+        title: const Text(
+          'بنجيب قطعتك',
+          style: TextStyle(fontFamily: 'ElMessiri', color: _plum, fontSize: 20),
+        ),
         backgroundColor: _cream,
         foregroundColor: _plum,
         elevation: 0,
       ),
-      body: Column(children: [
-        if (_challengeVisible && !_failed)
-          Container(
-            width: double.infinity,
-            color: const Color(0xFFF7ECE4),
-            padding: const EdgeInsets.all(14),
-            child: const Text(
-              'شي إن طلب تأكيد بسيط، كمّليه هنا مرة واحدة وبعدها قطعتك بتظهر ليك',
-              style: TextStyle(color: _plum, fontWeight: FontWeight.w600),
-              textAlign: TextAlign.center,
+      body: Column(
+        children: [
+          if (_challengeVisible && !_failed)
+            Container(
+              width: double.infinity,
+              color: const Color(0xFFF7ECE4),
+              padding: const EdgeInsets.all(14),
+              child: const Text(
+                'شي إن طلب تأكيد بسيط، كمّليه هنا مرة واحدة وبعدها قطعتك بتظهر ليك',
+                style: TextStyle(color: _plum, fontWeight: FontWeight.w600),
+                textAlign: TextAlign.center,
+              ),
+            ),
+          Expanded(
+            child: Stack(
+              children: [
+                WebViewWidget(controller: _controller),
+                if (!_challengeVisible)
+                  Container(
+                    color: _cream,
+                    alignment: Alignment.center,
+                    child: _failed
+                        ? const SizedBox.shrink()
+                        : const _FetchingOverlay(),
+                  ),
+                if (_failed)
+                  Positioned(
+                    left: 16,
+                    right: 16,
+                    bottom: 24,
+                    child: Card(
+                      color: Colors.white,
+                      elevation: 8,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(20),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Text(
+                              'ما قدرنا نجيب القطعة هسي',
+                              style: TextStyle(
+                                color: _plum,
+                                fontSize: 18,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            const Text(
+                              'شي إن أخّر التحقق شوية. اضغطي حاولي مرة أخرى، وغالباً بتظهر طوالي. ولو ما ظهرت، تأكدي من الرابط أو Item ID.',
+                              style: TextStyle(color: _muted, height: 1.5),
+                              textAlign: TextAlign.center,
+                            ),
+                            const SizedBox(height: 16),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: FilledButton(
+                                    onPressed: _retryManually,
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: _plum,
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 14,
+                                      ),
+                                    ),
+                                    child: const Text('حاولي مرة أخرى'),
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: OutlinedButton(
+                                    onPressed: () => _finish(null),
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: _gold,
+                                      side: const BorderSide(color: _gold),
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 14,
+                                      ),
+                                    ),
+                                    child: const Text('إلغاء'),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ),
-        Expanded(
-          child: Stack(children: [
-            WebViewWidget(controller: _controller),
-            if (!_challengeVisible && !_failed)
-              Container(
-                color: _cream,
-                alignment: Alignment.center,
-                child: const _FetchingOverlay(),
-              ),
-            if (_failed)
-              Positioned(
-                left: 16,
-                right: 16,
-                bottom: 24,
-                child: Card(
-                  color: Colors.white,
-                  elevation: 8,
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(20)),
-                  child: Padding(
-                    padding: const EdgeInsets.all(20),
-                    child: Column(mainAxisSize: MainAxisSize.min, children: [
-                      const Text('ما قدرنا نجيب القطعة هسي',
-                          style: TextStyle(
-                              color: _plum,
-                              fontSize: 18,
-                              fontWeight: FontWeight.w700)),
-                      const SizedBox(height: 8),
-                      const Text(
-                        'شي إن أخّر التحقق شوية. اضغطي حاولي مرة أخرى، وغالباً بتظهر طوالي. ولو ما ظهرت، تأكدي من الرابط أو Item ID.',
-                        style: TextStyle(color: _muted, height: 1.5),
-                        textAlign: TextAlign.center,
-                      ),
-                      const SizedBox(height: 16),
-                      Row(children: [
-                        Expanded(
-                          child: FilledButton(
-                            onPressed: _retryManually,
-                            style: FilledButton.styleFrom(
-                                backgroundColor: _plum,
-                                padding:
-                                    const EdgeInsets.symmetric(vertical: 14)),
-                            child: const Text('حاولي مرة أخرى'),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: OutlinedButton(
-                            onPressed: () => _finish(null),
-                            style: OutlinedButton.styleFrom(
-                                foregroundColor: _gold,
-                                side: const BorderSide(color: _gold),
-                                padding:
-                                    const EdgeInsets.symmetric(vertical: 14)),
-                            child: const Text('إلغاء'),
-                          ),
-                        ),
-                      ]),
-                    ]),
-                  ),
-                ),
-              ),
-          ]),
-        ),
-      ]),
+        ],
+      ),
     );
   }
 }
@@ -879,22 +967,32 @@ class _FlyingDoveState extends State<_FlyingDove>
   // Loading dove flies a forward loop: head always leads, sprite mirrors
   // smoothly in the turn, wings sync to speed, duration varies per lap.
   final _rng = math.Random();
-  late final AnimationController _c = AnimationController(
-      vsync: this, duration: const Duration(milliseconds: 3400))
-    ..addStatusListener((st) {
-      if (st == AnimationStatus.completed && mounted) {
-        _c.duration = Duration(milliseconds: 3000 + _rng.nextInt(1600));
-        _c.forward(from: 0);
-      }
-    })
-    ..forward();
+  late final AnimationController _c =
+      AnimationController(
+          vsync: this,
+          duration: const Duration(milliseconds: 3400),
+        )
+        ..addStatusListener((st) {
+          if (st == AnimationStatus.completed && mounted) {
+            _c.duration = Duration(milliseconds: 3000 + _rng.nextInt(1600));
+            _c.forward(from: 0);
+          }
+        })
+        ..forward();
   @override
-  void dispose() { _c.dispose(); super.dispose(); }
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
   Offset _loopAt(double u) {
     final ph = u * math.pi * 2;
-    return Offset(46 * math.sin(ph) * (1 + 0.14 * math.cos(ph)),
-        -24 * (1 - math.cos(ph)) * (0.88 + 0.12 * math.sin(ph)));
+    return Offset(
+      46 * math.sin(ph) * (1 + 0.14 * math.cos(ph)),
+      -24 * (1 - math.cos(ph)) * (0.88 + 0.12 * math.sin(ph)),
+    );
   }
+
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: _c,
@@ -902,11 +1000,14 @@ class _FlyingDoveState extends State<_FlyingDove>
       final t = _c.value;
       final u = t - 0.10 * math.sin(t * math.pi * 2) / (math.pi * 2);
       final pos = _loopAt(u);
-      final tan = _loopAt((u + 0.004).clamp(0, 1)) - _loopAt((u - 0.004).clamp(0, 1));
+      final tan =
+          _loopAt((u + 0.004).clamp(0, 1)) - _loopAt((u - 0.004).clamp(0, 1));
       final flip = tan.dx.isNegative ? -1.0 : 1.0; // mirror only, never squeeze
       final pitch = math.atan2(tan.dy, tan.dx.abs());
-      final rot = (pitch * 0.35 - 0.08 * math.sin(u * math.pi * 2))
-          .clamp(-0.26, 0.26);
+      final rot = (pitch * 0.35 - 0.08 * math.sin(u * math.pi * 2)).clamp(
+        -0.26,
+        0.26,
+      );
       final flapPhase = 11 * u + 1.4 * math.sin(u * math.pi * 2);
       const seq = [1, 2, 3, 2];
       final glide = u > 0.42 && u < 0.60;
@@ -914,19 +1015,28 @@ class _FlyingDoveState extends State<_FlyingDove>
       final i = p.floor(), frac = p - i;
       final a = glide ? 4 : seq[i], b = glide ? 4 : seq[(i + 1) % seq.length];
       return Transform.translate(
-        offset: Offset(pos.dx, pos.dy + 2.2 * math.sin(flapPhase * math.pi * 2)),
+        offset: Offset(
+          pos.dx,
+          pos.dy + 2.2 * math.sin(flapPhase * math.pi * 2),
+        ),
         child: Transform.rotate(
           angle: rot,
           child: Transform(
             alignment: Alignment.center,
             transform: Matrix4.diagonal3Values(flip, 1, 1),
-            child: Stack(alignment: Alignment.center, children: [
-              Image.asset('assets/images/dove-frame-$a.png', height: 110),
-              Opacity(
-                opacity: ((frac - 0.72) / 0.28).clamp(0.0, 1.0),
-                child: Image.asset('assets/images/dove-frame-$b.png', height: 110),
-              ),
-            ]),
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Image.asset('assets/images/dove-frame-$a.png', height: 110),
+                Opacity(
+                  opacity: ((frac - 0.72) / 0.28).clamp(0.0, 1.0),
+                  child: Image.asset(
+                    'assets/images/dove-frame-$b.png',
+                    height: 110,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       );
@@ -963,47 +1073,68 @@ class _FetchingOverlayState extends State<_FetchingOverlay> {
       if (mounted) setState(() => _i++);
     });
   }
+
   @override
-  void dispose() { _t?.cancel(); super.dispose(); }
+  void dispose() {
+    _t?.cancel();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final step = math.min(_i, _steps.length - 1);
-    return Column(mainAxisSize: MainAxisSize.min, children: [
-      const _FlyingDove(),
-      const SizedBox(height: 20),
-      AnimatedSwitcher(
-        duration: const Duration(milliseconds: 450),
-        child: Text(_order[_i % _order.length],
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const _FlyingDove(),
+        const SizedBox(height: 20),
+        AnimatedSwitcher(
+          duration: const Duration(milliseconds: 450),
+          child: Text(
+            _order[_i % _order.length],
             key: ValueKey(_i),
             textAlign: TextAlign.center,
-            style: const TextStyle(color: _muted, fontSize: 15)),
-      ),
-      const SizedBox(height: 22),
-      Row(mainAxisSize: MainAxisSize.min, children: [
-        for (var k = 0; k < _steps.length; k++) ...[
-          if (k > 0) const SizedBox(width: 18),
-          Column(children: [
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 400),
-              width: 26, height: 26,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: k <= step ? _plum : Colors.white,
-                border: Border.all(color: _gold),
+            style: const TextStyle(color: _muted, fontSize: 15),
+          ),
+        ),
+        const SizedBox(height: 22),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (var k = 0; k < _steps.length; k++) ...[
+              if (k > 0) const SizedBox(width: 18),
+              Column(
+                children: [
+                  AnimatedContainer(
+                    duration: const Duration(milliseconds: 400),
+                    width: 26,
+                    height: 26,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: k <= step ? _plum : Colors.white,
+                      border: Border.all(color: _gold),
+                    ),
+                    child: Icon(
+                      k < step ? Icons.check : Icons.circle,
+                      size: k < step ? 15 : 8,
+                      color: k <= step ? Colors.white : _gold,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    _steps[k],
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: k <= step ? _plum : _muted,
+                      fontWeight: k == step ? FontWeight.w700 : FontWeight.w400,
+                    ),
+                  ),
+                ],
               ),
-              child: Icon(k < step ? Icons.check : Icons.circle,
-                  size: k < step ? 15 : 8,
-                  color: k <= step ? Colors.white : _gold),
-            ),
-            const SizedBox(height: 6),
-            Text(_steps[k],
-                style: TextStyle(
-                    fontSize: 11,
-                    color: k <= step ? _plum : _muted,
-                    fontWeight: k == step ? FontWeight.w700 : FontWeight.w400)),
-          ]),
-        ],
-      ]),
-    ]);
+            ],
+          ],
+        ),
+      ],
+    );
   }
 }

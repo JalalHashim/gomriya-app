@@ -1,0 +1,166 @@
+/// Pure coupon rules shared by the store, coupons page and tests.
+class CouponRules {
+  static const birthdayPercent = 20;
+  static const birthdayWindowDays = 0; // birthday day only
+
+  static String birthdayCode(int year) => 'BDAY20-$year';
+
+  static bool isBirthdayCode(String code) =>
+      code == 'BDAY20' || RegExp(r'^BDAY20-\d{4}$').hasMatch(code);
+
+  static int percentForCode(String code) {
+    if (isBirthdayCode(code)) return birthdayPercent;
+    return const {
+          'GMR15': 15,
+          'FREE300': 0,
+          'PTS5': 5,
+          'WHEEL5': 5,
+          'WHEEL10': 10,
+          'WHEEL15': 15,
+          'WHEEL20': 20,
+          'TIER5': 5,
+          'TIER10': 10,
+          'TIER15': 15,
+          'TIER20': 20,
+        }[code] ??
+        0;
+  }
+
+  static bool isKnownCode(String code) =>
+      isBirthdayCode(code) ||
+      const {
+        'GMR15',
+        'FREE300',
+        'PTS5',
+        'WHEEL5',
+        'WHEEL10',
+        'WHEEL15',
+        'WHEEL20',
+        'TIER5',
+        'TIER10',
+        'TIER15',
+        'TIER20',
+      }.contains(code);
+
+  static String categoryFor(String code, [String title = '']) {
+    if (isBirthdayCode(code) || title.contains('ميلاد')) return 'عيد الميلاد';
+    if (code.startsWith('TIER') || title.contains('عضوية')) return 'العضوية';
+    if (code.startsWith('PTS') || title.contains('نقاط')) return 'النقاط';
+    if (code.startsWith('WHEEL') || title.contains('عجلة')) {
+      return 'عجلة ومفاجآت';
+    }
+    if (code == 'FREE300' || title.contains('شحن')) return 'الشحن';
+    if (code == 'GMR15' || title.contains('أهلاً')) return 'الترحيب';
+    return 'عروض قُمرية';
+  }
+
+  /// active / used / expired, from the real database row.
+  static String statusFor(Map<String, dynamic> row, {DateTime? now}) {
+    if (row['used'] == true) return 'used';
+    final exp = DateTime.tryParse('${row['expires_at'] ?? ''}');
+    if (exp != null && exp.isBefore(now ?? DateTime.now())) return 'expired';
+    return 'active';
+  }
+
+  static String statusLabel(String status) => switch (status) {
+    'used' => 'مستعمل',
+    'expired' => 'منتهي',
+    _ => 'جاهز للاستعمال',
+  };
+
+  static DateTime _birthdayInYear(DateTime dob, int year) {
+    // 29 Feb birthdays are celebrated on 28 Feb in non-leap years.
+    final lastDay = DateTime(year, dob.month + 1, 0).day;
+    return DateTime(year, dob.month, dob.day.clamp(1, lastDay));
+  }
+
+  /// The birthday coupon is granted ONLY on the customer's actual
+  /// birthday date (registered DOB), once per birthday year, expiring at
+  /// the end of that day. It cannot be added or used on any other day.
+  static ({
+    bool eligible,
+    int year,
+    DateTime? expiresAt,
+    DateTime? nextBirthday,
+  })
+  birthdayWindow(DateTime? dob, {DateTime? now}) {
+    if (dob == null) {
+      return (eligible: false, year: 0, expiresAt: null, nextBirthday: null);
+    }
+    final today = now ?? DateTime.now();
+    final day = DateTime(today.year, today.month, today.day);
+    for (final year in [today.year - 1, today.year, today.year + 1]) {
+      final b = _birthdayInYear(dob, year);
+      final start = b.subtract(const Duration(days: birthdayWindowDays));
+      final end = b.add(const Duration(days: birthdayWindowDays + 1));
+      if (!day.isBefore(start) && day.isBefore(end)) {
+        return (eligible: true, year: year, expiresAt: end, nextBirthday: b);
+      }
+    }
+    var next = _birthdayInYear(dob, today.year);
+    if (next.isBefore(day)) next = _birthdayInYear(dob, today.year + 1);
+    return (
+      eligible: false,
+      year: next.year,
+      expiresAt: null,
+      nextBirthday: next,
+    );
+  }
+
+  /// One visible coupon per code+status: duplicate DB rows (seeded or
+  /// granted more than once) collapse to the latest-expiring row, so the
+  /// account count always equals the coupons actually shown.
+  static List<Map<String, dynamic>> dedupe(
+    List<Map<String, dynamic>> rows, {
+    DateTime? now,
+  }) {
+    final best = <String, Map<String, dynamic>>{};
+    for (final r in rows) {
+      final key = '${r['code']}|${statusFor(r, now: now)}';
+      final prev = best[key];
+      if (prev == null ||
+          '${r['expires_at'] ?? ''}'.compareTo('${prev['expires_at'] ?? ''}') >
+              0) {
+        best[key] = r;
+      }
+    }
+    return best.values.toList();
+  }
+
+  /// Real usable coupons: active, known code, deduped. This is the only
+  /// number shown as the coupon count.
+  static int usableCount(List<Map<String, dynamic>> rows, {DateTime? now}) =>
+      dedupe(rows, now: now)
+          .where(
+            (r) =>
+                statusFor(r, now: now) == 'active' &&
+                isKnownCode('${r['code']}'),
+          )
+          .length;
+
+  static String benefitFor(String code, int percent) {
+    if (code == 'FREE300') return 'شحن مجاني لطلب فوق 300 ريال';
+    if (code == 'PTS5') return 'خصم 5% على قيمة القطع، بحد أقصى 50 ريالاً';
+    if (isBirthdayCode(code)) return 'خصم 20% على قيمة القطع في عيد ميلادك';
+    if (percent > 0) return 'خصم $percent% على قيمة القطع';
+    return 'عرض خاص في حسابك';
+  }
+
+  static String expiryLabel(Map<String, dynamic> row, {DateTime? now}) {
+    final status = statusFor(row, now: now);
+    if (status == 'used') return 'استُعمل';
+    final exp = DateTime.tryParse('${row['expires_at'] ?? ''}');
+    if (exp == null) return 'بدون تاريخ انتهاء';
+    final today = now ?? DateTime.now();
+    final days = DateTime(
+      exp.year,
+      exp.month,
+      exp.day,
+    ).difference(DateTime(today.year, today.month, today.day)).inDays;
+    final date = '${exp.day}/${exp.month}/${exp.year}';
+    if (status == 'expired') return 'انتهى في $date';
+    if (days <= 0) return 'ينتهي اليوم ($date)';
+    if (days == 1) return 'ينتهي بكرة ($date)';
+    return 'ينتهي بعد $days يوماً ($date)';
+  }
+}
