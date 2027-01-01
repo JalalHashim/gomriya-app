@@ -632,6 +632,19 @@ Widget emptyState(IconData icon, String title, String sub) => Center(
   ),
 );
 
+class MembershipTier {
+  final int index;
+  final String name;
+  final String benefit;
+  final double progress;
+  final String? nextName;
+  final int pointsToNext;
+  final int ordersToNext;
+  const MembershipTier(this.index, this.name, this.benefit, this.progress,
+      this.nextName, this.pointsToNext, this.ordersToNext);
+  bool get isTop => nextName == null;
+}
+
 class Store extends ChangeNotifier {
   SharedPreferences? _p;
   String name = '', email = '', phone = '';
@@ -721,32 +734,54 @@ class Store extends ChangeNotifier {
         if (landmark.trim().isEmpty) 'أقرب علامة',
         if (!validPhone) 'رقم تلفون صحيح بمفتاح الدولة',
       ];
-  // Membership tiers: points OR completed orders, whichever reaches first.
+  // Membership: ONE calculation (store.tier) feeds header, card,
+  // progress and benefits, so they can never contradict each other.
+  // Tier is reached by points OR completed orders, whichever first.
   static const tierNames = ['برونزية', 'فضية', 'ذهبية', 'قُمرية'];
   static const tierPoints = [0, 500, 1500, 3000];
   static const tierOrders = [0, 3, 8, 15];
-  int get tierIndex {
-    var t = 0;
+  /// Orders that count toward membership: all except rejected/cancelled.
+  int get qualifyingOrders => orders.where((o) {
+        final ps = '${o['paymentStatus'] ?? ''}';
+        final st = '${o['status'] ?? ''}';
+        return ps != 'rejected' && !st.contains('ملغي') && !st.contains('مرفوض');
+      }).length;
+  MembershipTier get tier {
+    var idx = 0;
     for (var i = 1; i < 4; i++) {
-      if (points >= tierPoints[i] || orders.length >= tierOrders[i]) t = i;
+      if (points >= tierPoints[i] || qualifyingOrders >= tierOrders[i]) {
+        idx = i;
+      }
     }
-    return t;
-  }
-  String get tierName => tierNames[tierIndex];
-  int get pointsMultiplier => tierIndex >= 2 ? 2 : 1;
-  double get tierProgress {
-    if (tierIndex >= 3) return 1;
-    final next = tierIndex + 1;
+    final benefit = switch (idx) {
+      0 => 'كوبونات العجلة اليومية ونقاط على كل طلب',
+      1 => 'كوبون عضوية 10% ومزايا البرونزية',
+      2 => 'نقاط مضاعفة وكوبون عضوية 15%',
+      _ => 'شحن مجاني دائماً، نقاط مضاعفة وكوبون 20%',
+    };
+    if (idx >= 3) {
+      return MembershipTier(idx, tierNames[idx], benefit, 1, null, 0, 0);
+    }
+    final next = idx + 1;
     final byPoints = points / tierPoints[next];
-    final byOrders = orders.length / tierOrders[next];
-    return (byPoints > byOrders ? byPoints : byOrders).clamp(0.0, 1.0);
+    final byOrders = qualifyingOrders / tierOrders[next];
+    final progress =
+        (byPoints > byOrders ? byPoints : byOrders).clamp(0.0, 1.0);
+    return MembershipTier(
+      idx,
+      tierNames[idx],
+      benefit,
+      progress,
+      tierNames[next],
+      (tierPoints[next] - points).clamp(0, tierPoints[next]),
+      (tierOrders[next] - qualifyingOrders).clamp(0, tierOrders[next]),
+    );
   }
-  String get tierBenefit => switch (tierIndex) {
-        0 => 'كوبونات العجلة اليومية ونقاط على كل طلب',
-        1 => 'كوبون عضوية 10% ومزايا البرونزية',
-        2 => 'نقاط مضاعفة وكوبون عضوية 15%',
-        _ => 'شحن مجاني دائماً، نقاط مضاعفة وكوبون 20%',
-      };
+  int get tierIndex => tier.index;
+  String get tierName => tier.name;
+  double get tierProgress => tier.progress;
+  String get tierBenefit => tier.benefit;
+  int get pointsMultiplier => tierIndex >= 2 ? 2 : 1;
 
   Future<String?> claimTierCoupon() async {
     if (tierIndex == 0) return 'وصلي للفضية عشان يفتح كوبون العضوية';
@@ -991,6 +1026,19 @@ class Store extends ChangeNotifier {
     } catch (_) {}
   }
 
+  /// Welcome 250 points: granted ONCE per account/device, recorded in
+  /// the ledger. (Previously re-granted on every login at balance 0.)
+  Future<void> grantWelcomePointsOnce() async {
+    _p ??= await SharedPreferences.getInstance();
+    if (_p!.getBool('welcomePointsGranted') == true) return;
+    await _p!.setBool('welcomePointsGranted', true);
+    if (points == 0) {
+      points = 250;
+      await save();
+      await _recordPoints(250, 'نقاط ترحيبية');
+    }
+  }
+
   /// Redeem 100 points -> PTS10 coupon in DB.
   Future<String?> redeemPoints() async {
     if (points < 100) return 'نقاطك أقل من 100، كمّلي طلباتك وارجعي';
@@ -1113,6 +1161,26 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // Never let a stray async/framework error take the app down.
   FlutterError.onError = (d) => FlutterError.presentError(d);
+  // Never show Flutter's grey error screen: any widget build failure
+  // becomes a calm in-page card and the rest of the app keeps working.
+  ErrorWidget.builder = (details) => Material(
+        color: cream,
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              const Icon(Icons.info_outline_rounded, color: plum, size: 40),
+              const SizedBox(height: 12),
+              Text('حصلت مشكلة صغيرة في العرض',
+                  style: head(20, plum), textAlign: TextAlign.center),
+              const SizedBox(height: 6),
+              const Text('ارجعي خطوة وحاولي مرة أخرى، بياناتك محفوظة.',
+                  style: TextStyle(color: muted),
+                  textAlign: TextAlign.center),
+            ]),
+          ),
+        ),
+      );
   ui.PlatformDispatcher.instance.onError = (e, st) => true;
   try {
     await Supabase.initialize(
@@ -1588,7 +1656,7 @@ class _AuthPageState extends State<AuthPage> {
         await _syncProfile(fetch: true);
       }
       store.loggedIn = true;
-      if (store.points == 0) store.points = 250;
+      await store.grantWelcomePointsOnce();
       await store.save();
       if (!mounted) return;
       Navigator.pushReplacement(
@@ -2215,7 +2283,7 @@ class _HomePageState extends State<HomePage> {
           Text('مبروك! بقيتي عضوية ${store.tierName}',
               textAlign: TextAlign.center, style: head(23, plum)),
           const SizedBox(height: 8),
-          Text(store.tierBenefit,
+          Text(store.tier.benefit,
               textAlign: TextAlign.center,
               style: const TextStyle(color: muted, height: 1.6)),
           const SizedBox(height: 18),
@@ -4378,7 +4446,9 @@ class AccountPage extends StatelessWidget {
   Widget build(BuildContext context) {
     return AnimatedBuilder(
       animation: store,
-      builder: (_, _) => Scaffold(
+      builder: (_, _) {
+        final tier = store.tier; // single source for header + card
+        return Scaffold(
         body: ListView(
           padding: EdgeInsets.zero,
           children: [
@@ -4401,9 +4471,9 @@ class AccountPage extends StatelessWidget {
                         store.name.isEmpty ? 'عميلة قُمرية' : store.name,
                         style: head(24, Colors.white),
                       ),
-                      const Text(
-                        'عضوة قُمرية الذهبية',
-                        style: TextStyle(color: Color(0xFFFFE1BE)),
+                      Text(
+                        'عضوة قُمرية ${tier.name}',
+                        style: const TextStyle(color: Color(0xFFFFE1BE)),
                       ),
                       Text(
                         store.email,
@@ -4431,7 +4501,18 @@ class AccountPage extends StatelessWidget {
                       mainAxisAlignment: MainAxisAlignment.spaceAround,
                       children: [
                         _stat('${fmt(store.points)}', 'نقاطي'),
-                        _stat('3', 'كوبوناتي'),
+                        FutureBuilder<List<Map<String, dynamic>>>(
+                          future: store.fetchCoupons(),
+                          builder: (_, snap) {
+                            final rows = snap.data ?? const [];
+                            final active = rows.where((r) =>
+                                r['used'] != true &&
+                                (DateTime.tryParse('${r['expires_at'] ?? ''}')
+                                        ?.isAfter(DateTime.now()) ??
+                                    true)).length;
+                            return _stat('$active', 'كوبوناتي');
+                          },
+                        ),
                         _stat('${store.orders.length}', 'طلباتي'),
                       ],
                     ),
@@ -4454,7 +4535,7 @@ class AccountPage extends StatelessWidget {
                         const Icon(Icons.workspace_premium_rounded,
                             color: Color(0xFFE3B86B), size: 28),
                         const SizedBox(width: 10),
-                        Text('عضويتك ${store.tierName}',
+                        Text('عضويتك ${tier.name}',
                             style: const TextStyle(
                                 color: Colors.white,
                                 fontSize: 19,
@@ -4464,14 +4545,14 @@ class AccountPage extends StatelessWidget {
                             style: const TextStyle(color: Color(0xFFFFE9D6))),
                       ]),
                       const SizedBox(height: 8),
-                      Text(store.tierBenefit,
+                      Text(tier.benefit,
                           style: const TextStyle(
                               color: Color(0xFFF3D9E4), height: 1.6)),
                       const SizedBox(height: 12),
                       ClipRRect(
                         borderRadius: BorderRadius.circular(99),
                         child: LinearProgressIndicator(
-                          value: store.tierProgress,
+                          value: tier.progress,
                           minHeight: 9,
                           backgroundColor: const Color(0x33FFFFFF),
                           color: const Color(0xFFE3B86B),
@@ -4479,12 +4560,12 @@ class AccountPage extends StatelessWidget {
                       ),
                       const SizedBox(height: 8),
                       Text(
-                          store.tierIndex >= 3
+                          tier.isTop
                               ? 'وصلتي أعلى عضوية في قُمرية'
-                              : 'باقي ليك ${Store.tierPoints[store.tierIndex + 1] - store.points} نقطة أو ${Store.tierOrders[store.tierIndex + 1] - store.orders.length} طلبات لعضوية ${Store.tierNames[store.tierIndex + 1]}',
+                              : 'باقي ليك ${fmt(tier.pointsToNext)} نقطة أو ${tier.ordersToNext} طلبات لعضوية ${tier.nextName}',
                           style: const TextStyle(
                               color: Color(0xFFFFE9D6), fontSize: 13)),
-                      if (store.tierIndex > 0) ...[
+                      if (tier.index > 0) ...[
                         const SizedBox(height: 12),
                         OutlinedButton(
                           onPressed: () async {
@@ -4623,7 +4704,8 @@ class AccountPage extends StatelessWidget {
             ),
           ],
         ),
-      ),
+        );
+      },
     );
   }
 
@@ -4962,10 +5044,30 @@ class _AddressPageState extends State<AddressPage> {
   final streetC = TextEditingController(text: store.street);
   final landmarkC = TextEditingController(text: store.landmark);
   final mapC = MapController();
-  LatLng pin = LatLng(store.lat ?? 15.6445, store.lng ?? 32.4777); // Omdurman
+  LatLng pin = _safePin(store.lat, store.lng);
+  static LatLng _safePin(double? lat, double? lng) {
+    bool ok(double? v, double max) =>
+        v != null && v.isFinite && v.abs() <= max && v != 0;
+    return ok(lat, 90) && ok(lng, 180)
+        ? LatLng(lat!, lng!)
+        : LatLng(15.6445, 32.4777); // Omdurman
+  }
   bool locating = false;
 
+  @override
+  void dispose() {
+    cityC.dispose();
+    districtC.dispose();
+    streetC.dispose();
+    landmarkC.dispose();
+    try {
+      mapC.dispose();
+    } catch (_) {}
+    super.dispose();
+  }
+
   Future<void> _locate() async {
+    if (!mounted || locating) return;
     setState(() => locating = true);
     try {
       if (!await Geolocator.isLocationServiceEnabled()) {
@@ -5005,8 +5107,14 @@ class _AddressPageState extends State<AddressPage> {
         return;
       }
       if (!mounted) return;
+      if (!pos.latitude.isFinite || !pos.longitude.isFinite) {
+        snack(context, 'ما قدرنا نجيب موقعك هسي، حرّكي الخريطة لحد مكانك');
+        return;
+      }
       pin = LatLng(pos.latitude, pos.longitude);
-      mapC.move(pin, 17);
+      try {
+        mapC.move(pin, 17);
+      } catch (_) {}
       setState(() {});
       snack(context, 'لقينا موقعك، عدّلي الدبوس لو محتاج، واكتبي التفاصيل تحت');
     } catch (_) {
@@ -5052,19 +5160,26 @@ class _AddressPageState extends State<AddressPage> {
                     children: [
                       TileLayer(
                         urlTemplate:
-                            'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-                        subdomains: const ['a', 'b', 'c'],
+                            'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                         userAgentPackageName: 'com.jalal.gomriya',
                         maxNativeZoom: 19,
-                        tileProvider: NetworkTileProvider(headers: const {
+                        // NOTE: headers must NOT be const — flutter_map
+                        // mutates this map (adds User-Agent), and a const
+                        // map throws 'Cannot modify unmodifiable map',
+                        // grey-screening the whole page in release.
+                        tileProvider: NetworkTileProvider(headers: {
                           'User-Agent':
                               'Gomriya/1.0 (com.jalal.gomriya) Flutter',
                         }),
                         evictErrorTileStrategy:
                             EvictErrorTileStrategy.dispose,
                       ),
-                      const SimpleAttributionWidget(
-                        source: Text('© OpenStreetMap contributors'),
+                      SimpleAttributionLayer(
+                        alignment: Alignment.bottomLeft,
+                        builder: (_) => const Text(
+                          '© OpenStreetMap',
+                          style: TextStyle(fontSize: 10),
+                        ),
                       ),
                     ],
                   ),
@@ -5119,7 +5234,10 @@ class _AddressPageState extends State<AddressPage> {
                   snack(context, 'كمّلي: ${missing.join('، ')}');
                   return;
                 }
-                pin = mapC.camera.center;
+                try {
+                  final c = mapC.camera.center;
+                  if (c.latitude.isFinite && c.longitude.isFinite) pin = c;
+                } catch (_) {}
                 store
                   ..city = cityC.text.trim()
                   ..district = districtC.text.trim()
@@ -5128,8 +5246,15 @@ class _AddressPageState extends State<AddressPage> {
                   ..address = store.composedAddress
                   ..lat = pin.latitude
                   ..lng = pin.longitude;
-                await store.save();
-                await store.syncProfile();
+                try {
+                  await store.save();
+                  await store.syncProfile();
+                } catch (_) {
+                  if (context.mounted) {
+                    snack(context, 'ما قدرنا نحفظ العنوان هسي، حاولي مرة أخرى');
+                  }
+                  return;
+                }
                 if (context.mounted) {
                   snack(context, 'اتحفظ عنوانك وموقعك على الخريطة');
                   Navigator.pop(context);
