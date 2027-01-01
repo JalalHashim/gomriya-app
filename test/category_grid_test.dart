@@ -9,7 +9,7 @@ void main() {
     await t.pumpWidget(MaterialApp(home: CategoryPage(title: 'أطفال', products: items.isEmpty ? catalogue.take(4).toList() : items)));
     await t.pump(const Duration(milliseconds: 800));
     expect(find.byType(ProductCard), findsWidgets);
-    expect(find.textContaining('ريالاً'), findsWidgets);
+    expect(find.textContaining('ريال سعودي'), findsWidgets);
     expect(t.takeException(), isNull);
   });
 }
