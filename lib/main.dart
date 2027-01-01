@@ -1224,10 +1224,6 @@ class Store extends ChangeNotifier {
     // even if it was applied earlier and left in the cart.
     if (coupon != null &&
         !CouponRules.isEligibleCode(coupon!, tierIndex: tierIndex)) {
-      return 0;
-    }
-    if (coupon != null &&
-        !CouponRules.isEligibleCode(coupon!, tierIndex: tierIndex)) {
       coupon = null;
     }
     if (coupon != null && CouponRules.isBirthdayCode(coupon!)) {
