@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gomriya/resolver.dart';
 
@@ -74,5 +76,51 @@ void main() {
       isProductData("SHEIN | Women's Fashion Online Shopping", 'x/logo.png'),
       isFalse,
     );
+  });
+
+  test('product slider/verify badge is not a challenge', () {
+    expect(
+      isStrictChallenge(
+        url: 'https://www.shein.com/sa/product-p-74142521.html',
+        visibleCaptcha: false,
+        verifyText: true,
+        hasProductData: true,
+      ),
+      isFalse,
+    );
+    expect(
+      isStrictChallenge(
+        url: 'https://www.shein.com/risk/challenge',
+        visibleCaptcha: false,
+        verifyText: false,
+        hasProductData: false,
+      ),
+      isTrue,
+    );
+    expect(
+      isStrictChallenge(
+        url: 'https://www.shein.com/sa/product-p-74142521.html',
+        visibleCaptcha: true,
+        verifyText: true,
+        hasProductData: false,
+      ),
+      isTrue,
+    );
+  });
+  test('fetch budget fails fast, cache windows', () {
+    expect(fetchBudget.inSeconds, lessThanOrEqualTo(45));
+    expect(maxExtractAttempts, lessThanOrEqualTo(30));
+    final now = DateTime.now().millisecondsSinceEpoch;
+    expect(cacheIsFresh(now - 60000, now), isTrue);
+    expect(cacheIsFresh(now - 3600000, now), isFalse);
+    expect(cacheIsUsableFallback(now - 3600000, now), isTrue);
+    expect(cacheIsUsableFallback(now - 90000000, now), isFalse);
+  });
+  test('extract JS has no duplicate seg declaration (syntax regression)', () {
+    final src = File('lib/resolver.dart').readAsStringSync();
+    expect(src.contains('const seg = segAround();'), isTrue);
+    expect(src.contains('let seg;'), isFalse);
+    expect(src.contains('[class*="slider"]'), isFalse);
+    expect(src.contains('document.documentElement.innerHTML'), isFalse);
   });
 }

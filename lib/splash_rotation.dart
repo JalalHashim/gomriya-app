@@ -40,11 +40,11 @@ Future<int> selectAndPersistSplashIndex({
   math.Random? random,
 }) async {
   final prefs = preferences ?? await SharedPreferences.getInstance();
-  final index = chooseSplashIndex(
-    imageCount: splashImages.length,
-    lastIndex: prefs.getInt(lastSplashIndexKey),
-    random: random,
-  );
+  final last = prefs.getInt(lastSplashIndexKey);
+  // Deterministic rotation: a different splash on every launch.
+  final index = last == null
+      ? chooseSplashIndex(imageCount: splashImages.length, random: random)
+      : (last + 1) % splashImages.length;
   await prefs.setInt(lastSplashIndexKey, index);
   return index;
 }

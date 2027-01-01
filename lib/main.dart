@@ -39,6 +39,13 @@ const muted = Color(0xFF856C69);
 const line = Color(0xFFEEE0D6);
 const soft = Color(0xFFF7ECE4);
 
+String fmtSar(num n) {
+  final v = n.toDouble();
+  final whole = fmt(v.truncate());
+  final cents = ((v - v.truncate()) * 100).round().toString().padLeft(2, '0');
+  return '$whole.$cents';
+}
+
 String fmt(num n) {
   final s = n.round().toString();
   final b = StringBuffer();
@@ -57,7 +64,7 @@ class Product {
   final num? oldPriceSar;
   final double rating;
   final int reviews;
-  final String category, tag;
+  final String category, tag, goodsId;
   const Product(
     this.id,
     this.name,
@@ -73,7 +80,13 @@ class Product {
     this.reviews = 120,
     this.category = 'فساتين',
     this.tag = '',
+    this.goodsId = '',
   });
+  String get sheinUrl => goodsId.isNotEmpty
+      ? 'https://www.shein.com/sa/product-p-$goodsId.html'
+      : id.startsWith('shein-')
+      ? 'https://www.shein.com/sa/product-p-${id.substring(6)}.html'
+      : '';
   int get discountPct =>
       oldPriceSar == null ? 0 : ((1 - priceSar / oldPriceSar!) * 100).round();
   bool get networkImage => image.startsWith('http');
@@ -108,18 +121,30 @@ Product _p(
   double rating,
   int reviews,
   String tag,
-) => Product(
-  id,
-  name,
-  'قطعة مختارة بعناية، قماش مريح وتشطيب جميل يناسب ذوقك',
-  'assets/images/catalog/$img',
-  price,
-  oldPriceSar: old,
-  category: cat,
-  rating: rating,
-  reviews: reviews,
-  tag: tag,
-);
+) {
+  final idx = (int.tryParse(id.replaceAll(RegExp(r'[^0-9]'), '')) ?? 1) - 1;
+  final pool = curatedSheinPool.where((e) => e.$3 == cat).toList();
+  final curated = pool.isEmpty ? null : pool[idx % pool.length];
+  final image = switch (cat) {
+    'أحذية' => 'shoes-${idx % 9 + 1}.jpg',
+    'شنط' => 'bags-${idx % 9 + 1}.jpg',
+    'إكسسوارات' => 'jewellery-${idx % 9 + 1}.jpg',
+    _ => img,
+  };
+  return Product(
+    curated == null ? id : 'shein-${curated.$1}',
+    curated?.$2 ?? name,
+    'قطعة شي إن مختارة، قماش مريح وتشطيب جميل يناسب ذوقك',
+    'assets/images/catalog/$image',
+    price,
+    oldPriceSar: old,
+    category: cat,
+    rating: rating,
+    reviews: reviews,
+    tag: tag,
+    goodsId: curated?.$1 ?? '',
+  );
+}
 
 final catalogue = <Product>[
   _p(
@@ -957,10 +982,7 @@ class ProductCard extends StatelessWidget {
                         final fav = store.favourites.contains(p.id);
                         return Pressable(
                           onTap: () async {
-                            fav
-                                ? store.favourites.remove(p.id)
-                                : store.favourites.add(p.id);
-                            await store.save();
+                            await store.toggleFavourite(p);
                           },
                           child: Container(
                             padding: const EdgeInsets.all(7),
@@ -1041,7 +1063,7 @@ class ProductCard extends StatelessWidget {
                       children: [
                         Flexible(
                           child: Text(
-                            '${fmt(p.priceSar)} ريالاً',
+                            '${fmtSar(p.priceSar)} ريال سعودي',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
@@ -1146,6 +1168,7 @@ class Store extends ChangeNotifier {
   List<Map<String, dynamic>> cart = [];
   List<Map<String, dynamic>> orders = [];
   List<String> favourites = [];
+  List<Map<String, dynamic>> favouriteProducts = [];
   String? coupon;
   String referralCode = '';
   String pendingReferralCode = '';
@@ -1174,6 +1197,7 @@ class Store extends ChangeNotifier {
     cart = _decode(_p!.getString('cart'));
     orders = _decode(_p!.getString('orders'));
     favourites = _p!.getStringList('favourites') ?? [];
+    favouriteProducts = _decode(_p!.getString('favouriteProducts'));
     referralCode = _p!.getString('referralCode') ?? '';
     pendingReferralCode = _p!.getString('pendingReferralCode') ?? '';
     usedCoupons = _p!.getStringList('usedCoupons') ?? [];
@@ -1210,6 +1234,7 @@ class Store extends ChangeNotifier {
     await _p!.setString('cart', jsonEncode(cart));
     await _p!.setString('orders', jsonEncode(orders));
     await _p!.setStringList('favourites', favourites);
+    await _p!.setString('favouriteProducts', jsonEncode(favouriteProducts));
     await _p!.setString('referralCode', referralCode);
     await _p!.setString('pendingReferralCode', pendingReferralCode);
     await _p!.setStringList('usedCoupons', usedCoupons);
@@ -1446,6 +1471,23 @@ class Store extends ChangeNotifier {
     return result;
   }
 
+  Future<void> toggleFavourite(Product p) async {
+    if (favourites.contains(p.id)) {
+      favourites.remove(p.id);
+      favouriteProducts.removeWhere((e) => e['id'] == p.id);
+    } else {
+      favourites.add(p.id);
+      favouriteProducts.removeWhere((e) => e['id'] == p.id);
+      favouriteProducts.add({
+        'id': p.id, 'name': p.name, 'desc': p.desc, 'image': p.image,
+        'images': p.images, 'priceSar': p.priceSar, 'oldPriceSar': p.oldPriceSar,
+        'sizes': p.sizes, 'colors': p.colors, 'colorOptions': p.colorOptions,
+        'category': p.category, 'goodsId': p.goodsId, 'url': p.sheinUrl,
+      });
+    }
+    await save();
+  }
+
   void addToCart(
     Product p,
     String size, {
@@ -1461,8 +1503,11 @@ class Store extends ChangeNotifier {
     } else {
       cart.add({
         'id': p.id,
-        'url': p.id.startsWith('shein-')
-            ? 'https://www.shein.com/sa/product-p-${p.id.substring(6)}.html'
+        'url': p.sheinUrl,
+        'goods_id': p.goodsId.isNotEmpty
+            ? p.goodsId
+            : p.id.startsWith('shein-')
+            ? p.id.substring(6)
             : '',
         'name': p.name,
         'image': p.image,
@@ -3706,17 +3751,18 @@ List<(String, String, String)> curatedForToday(
 /// Bundled image that actually matches the category (audited):
 /// shoes = accessories 1/2/7, bags = 3/4/8, jewellery/hair = 5/6/9.
 String curatedAsset((String, String, String) it) {
-  final n = int.tryParse(it.$1) ?? 0;
-  const byCat = {
-    'عبايات': ['abayas-1.jpg','abayas-2.jpg','abayas-3.jpg','abayas-4.jpg','abayas-5.jpg','abayas-6.jpg','abayas-7.jpg','abayas-8.jpg','abayas-9.jpg'],
-    'فساتين': ['dresses-1.jpg','dresses-2.jpg','dresses-3.jpg','dresses-4.jpg','dresses-5.jpg','dresses-6.jpg','dresses-7.jpg','dresses-8.jpg','dresses-9.jpg'],
-    'أطفال': ['kids-1.jpg','kids-2.jpg','kids-3.jpg','kids-4.jpg','kids-5.jpg','kids-6.jpg','kids-7.jpg','kids-8.jpg','kids-9.jpg'],
-    'أحذية': ['accessories-1.jpg','accessories-2.jpg','accessories-7.jpg'],
-    'شنط': ['accessories-3.jpg','accessories-4.jpg','accessories-8.jpg'],
-    'إكسسوارات': ['accessories-5.jpg','accessories-6.jpg','accessories-9.jpg'],
+  final pool = curatedSheinPool.where((e) => e.$3 == it.$3).toList();
+  final idx = pool.indexWhere((e) => e.$1 == it.$1);
+  final n = (idx < 0 ? 0 : idx) % 9 + 1;
+  return switch (it.$3) {
+    'عبايات' => 'assets/images/catalog/abayas-$n.jpg',
+    'فساتين' => 'assets/images/catalog/dresses-$n.jpg',
+    'أطفال' => 'assets/images/catalog/kids-$n.jpg',
+    'أحذية' => 'assets/images/catalog/shoes-$n.jpg',
+    'شنط' => 'assets/images/catalog/bags-$n.jpg',
+    'إكسسوارات' => 'assets/images/catalog/jewellery-$n.jpg',
+    _ => 'assets/images/catalog/dresses-$n.jpg',
   };
-  final list = byCat[it.$3] ?? byCat['فساتين']!;
-  return 'assets/images/catalog/${list[n % list.length]}';
 }
 
 /// Bundled fallback product for a curated item: exact SHEIN id preserved,
@@ -3735,6 +3781,7 @@ Product curatedProduct((String, String, String) it) {
     category: it.$3,
     sizes: base.sizes,
     colors: base.colors,
+    goodsId: it.$1,
   );
 }
 
@@ -3771,9 +3818,9 @@ class _HomePageState extends State<HomePage> {
   static const cats = [
     ('فساتين', 'assets/images/catalog/dresses-5.jpg'),
     ('عبايات', 'assets/images/catalog/abayas-1.jpg'),
-    ('أحذية', 'assets/images/catalog/accessories-1.jpg'),
-    ('شنط', 'assets/images/catalog/accessories-3.jpg'),
-    ('إكسسوارات', 'assets/images/catalog/accessories-5.jpg'),
+    ('أحذية', 'assets/images/catalog/shoes-1.jpg'),
+    ('شنط', 'assets/images/catalog/bags-1.jpg'),
+    ('إكسسوارات', 'assets/images/catalog/jewellery-1.jpg'),
     ('أطفال', 'assets/images/catalog/kids-1.jpg'),
   ];
 
@@ -4056,6 +4103,7 @@ class _HomePageState extends State<HomePage> {
         sizes: sizes.isEmpty ? const ['S', 'M', 'L', 'XL', '2XL'] : sizes,
         colors: colors,
         colorOptions: colorOptions,
+        goodsId: '${d['goodsId'] ?? ''}',
         images: dedupeImages(
           ((d['images'] as List?) ?? const [])
               .map((e) => '$e')
@@ -5130,10 +5178,7 @@ class _ProductPageState extends State<ProductPage> {
                         _circleBtn(
                           fav ? Icons.favorite : Icons.favorite_border,
                           () async {
-                            fav
-                                ? store.favourites.remove(p.id)
-                                : store.favourites.add(p.id);
-                            await store.save();
+                            await store.toggleFavourite(p);
                             setState(() {});
                           },
                           color: terracotta,
@@ -5242,7 +5287,7 @@ class _ProductPageState extends State<ProductPage> {
                       textBaseline: TextBaseline.alphabetic,
                       children: [
                         Text(
-                          '${fmt(p.priceSar)} ريالاً',
+                          '${fmtSar(p.priceSar)} ريال سعودي',
                           style: const TextStyle(
                             fontSize: 30,
                             fontWeight: FontWeight.w800,
@@ -5252,7 +5297,7 @@ class _ProductPageState extends State<ProductPage> {
                         if (p.oldPriceSar != null) ...[
                           const SizedBox(width: 10),
                           Text(
-                            '${fmt(p.oldPriceSar!)} ريالاً',
+                            '${fmtSar(p.oldPriceSar!)} ريال سعودي',
                             style: const TextStyle(
                               fontSize: 17,
                               color: muted,
@@ -5570,7 +5615,7 @@ class _ProductPageState extends State<ProductPage> {
                       AnimatedSwitcher(
                         duration: const Duration(milliseconds: 240),
                         child: Text(
-                          '${fmt(p.priceSar * qty)} ريالاً',
+                          '${fmtSar(p.priceSar * qty)} ريال سعودي',
                           key: ValueKey(qty),
                           style: const TextStyle(
                             fontSize: 22,
@@ -5695,7 +5740,7 @@ class _CartPageState extends State<CartPage> {
                         ),
                         subtitle: Row(
                           children: [
-                            Text('${store.cart[i]['priceSar']} ريالاً'),
+                            Text('${fmtSar(store.cart[i]['priceSar'] as num)} ريال سعودي'),
                             const SizedBox(width: 10),
                             Pressable(
                               onTap: () {
@@ -5800,9 +5845,9 @@ class _CartPageState extends State<CartPage> {
                     ],
                   ),
                   const SizedBox(height: 18),
-                  _row('قيمة القطع', '${fmt(store.cartSar)} ريالاً'),
-                  _row('الشحن والتوصيل', '${fmt(store.shipSar)} ريالاً'),
-                  _row('رسوم الخدمة', '${fmt(store.serviceSar)} ريالاً'),
+                  _row('قيمة القطع', '${fmtSar(store.cartSar)} ريال سعودي'),
+                  _row('الشحن والتوصيل', '${fmtSar(store.shipSar)} ريال سعودي'),
+                  _row('رسوم الخدمة', '${fmtSar(store.serviceSar)} ريال سعودي'),
                   if (store.coupon != null)
                     Row(
                       children: [
@@ -5827,7 +5872,7 @@ class _CartPageState extends State<CartPage> {
                   if (store.discountSar > 0)
                     _row(
                       'خصم الكوبون',
-                      '- ${fmt(store.discountSar)} ريالاً',
+                      '- ${fmtSar(store.discountSar)} ريال سعودي',
                       color: terracotta,
                     ),
                   const Divider(height: 32),
@@ -5842,7 +5887,7 @@ class _CartPageState extends State<CartPage> {
                         ),
                       ),
                       Text(
-                        '${fmt(store.totalSar)} ريالاً\n${fmt(store.totalSdg)} جنيه',
+                        '${fmtSar(store.totalSar)} ريال سعودي\n${fmt(store.totalSdg)} جنيه',
                         textAlign: TextAlign.left,
                         style: const TextStyle(
                           fontSize: 21,
@@ -6084,7 +6129,7 @@ class _PaymentPageState extends State<PaymentPage> {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        '${fmt(store.totalSar)} ريالاً = ${fmt(store.totalSdg)} جنيه',
+                        '${fmtSar(store.totalSar)} ريال سعودي = ${fmt(store.totalSdg)} جنيه',
                         textAlign: TextAlign.center,
                         style: const TextStyle(
                           color: Colors.white,
@@ -8114,9 +8159,30 @@ class FavouritesPage extends StatelessWidget {
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: store,
     builder: (_, _) {
-      final items = catalogue
-          .where((p) => store.favourites.contains(p.id))
-          .toList();
+      final saved = <String, Product>{
+        for (final p in catalogue.where(
+          (p) => store.favourites.contains(p.id),
+        ))
+          p.id: p,
+        for (final e in store.favouriteProducts)
+          '${e['id']}': Product(
+            '${e['id']}',
+            '${e['name']}',
+            '${e['desc'] ?? ''}',
+            '${e['image']}',
+            (e['priceSar'] as num?) ?? 0,
+            oldPriceSar: e['oldPriceSar'] as num?,
+            sizes: ((e['sizes'] as List?) ?? const []).map((x) => '$x').toList(),
+            colors: ((e['colors'] as List?) ?? const []).map((x) => '$x').toList(),
+            images: ((e['images'] as List?) ?? const []).map((x) => '$x').toList(),
+            category: '${e['category'] ?? 'فساتين'}',
+            goodsId: '${e['goodsId'] ?? ''}',
+          ),
+      };
+      final items = [
+        for (final id in store.favourites)
+          if (saved[id] != null) saved[id]!,
+      ];
       return Scaffold(
         appBar: AppBar(title: Text('المفضلة', style: head(26, plum))),
         body: items.isEmpty
