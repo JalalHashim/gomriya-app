@@ -1220,6 +1220,10 @@ class Store extends ChangeNotifier {
     'TIER20': 20,
   };
   double get discountSar {
+    if (coupon != null &&
+        !CouponRules.isEligibleCode(coupon!, tierIndex: tierIndex)) {
+      return 0;
+    }
     // Birthday coupon gives no discount outside the actual birthday,
     // even if it was applied earlier and left in the cart.
     if (coupon != null &&
@@ -1988,11 +1992,6 @@ class Store extends ChangeNotifier {
     Map<String, dynamic>? ocr,
   ]) async {
     // Final cart validation: a birthday coupon left in the cart gives no
-    // discount and is not recorded unless today IS her birthday.
-    if (coupon != null &&
-        !CouponRules.isEligibleCode(coupon!, tierIndex: tierIndex)) {
-      return 0;
-    }
     if (coupon != null &&
         !CouponRules.isEligibleCode(coupon!, tierIndex: tierIndex)) {
       coupon = null;
