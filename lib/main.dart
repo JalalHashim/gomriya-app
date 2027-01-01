@@ -4850,6 +4850,12 @@ class AccountPage extends StatelessWidget {
                               side: const BorderSide(color: Color(0xFFE3B86B))),
                           child: const Text('استعملي كوبون العضوية'),
                         ),
+                        TextButton(
+                          onPressed: () => Navigator.push(context,
+                              MaterialPageRoute(builder: (_) => const PointsPage())),
+                          child: const Text('شوفي مسار عضويتي',
+                              style: TextStyle(color: Color(0xFFFFE1BE), fontWeight: FontWeight.w800)),
+                        ),
                       ],
                     ]),
               ),
@@ -4889,8 +4895,8 @@ class AccountPage extends StatelessWidget {
                   _tile(
                     context,
                     Icons.stars_outlined,
-                    'نقاطي وعضويتي',
-                    'كيف تكسبي وتستبدلي، ومزايا كل عضوية',
+                    'مسار عضويتي',
+                    'عضويتك الحالية، الباقي ليك، والمزايا',
                     () => Navigator.push(context,
                         MaterialPageRoute(builder: (_) => const PointsPage())),
                   ),
@@ -5687,56 +5693,130 @@ class _SupportPageState extends State<SupportPage> {
 }
 
 
-/// Explanation page: one place that states the whole points system.
+/// مسار عضويتي: attractive path of all tiers, current position,
+/// remaining to each tier, benefits, and earn/redeem in simple Sudanese.
 class PointsPage extends StatelessWidget {
   const PointsPage({super.key});
   @override
   Widget build(BuildContext context) {
     final tier = store.tier;
-    Widget card(String title, String body) => Card(
+    const benefits = [
+      'كوبون عضوية 5%، ونقطة لكل 10 ريالات من قيمة القطع',
+      'كوبون عضوية 10%، ونقطة لكل 10 ريالات من قيمة القطع',
+      'كوبون عضوية 15%، ونقاطك بتزيد ×1.5',
+      'كوبون عضوية 20%، نقاطك ×2، وشحن مجاني دايماً',
+    ];
+    const icons = [
+      Icons.eco_rounded, Icons.star_rounded,
+      Icons.workspace_premium_rounded, Icons.auto_awesome_rounded,
+    ];
+    Widget info(String title, IconData icon, String body) => Card(
           elevation: 0, color: Colors.white,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20),
               side: const BorderSide(color: line)),
           child: Padding(padding: const EdgeInsets.all(18),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              Text(title, style: head(20, plum)),
+              Row(children: [Icon(icon, color: terracotta), const SizedBox(width: 8),
+                Text(title, style: head(20, plum))]),
               const SizedBox(height: 8),
-              Text(body, style: const TextStyle(fontSize: 15.5, height: 1.8, color: ink)),
+              Text(body, style: const TextStyle(fontSize: 15.5, height: 1.85, color: ink)),
             ])),
         );
     return Scaffold(
-      appBar: AppBar(title: Text('نقاطي وعضويتي', style: head(26, plum))),
+      appBar: AppBar(title: Text('مسار عضويتي', style: head(26, plum))),
       body: ListView(padding: const EdgeInsets.all(20), children: [
         Container(padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(gradient: plumGradient, borderRadius: BorderRadius.circular(24)),
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Text('عضويتك ${tier.name}', style: const TextStyle(color: Colors.white, fontSize: 21, fontWeight: FontWeight.w800)),
+            Row(children: [
+              const AnimatedDove(size: 54),
+              const SizedBox(width: 10),
+              Expanded(child: Text('إنتي هسي عضوية ${tier.name}',
+                  style: const TextStyle(color: Colors.white, fontSize: 21, fontWeight: FontWeight.w800))),
+            ]),
+            const SizedBox(height: 10),
+            Text('عندك ${fmt(store.points)} نقطة جاهزة للاستبدال، وكسبتي ${fmt(store.lifetimePoints)} نقطة من أول ما بديتي، وعندك ${store.qualifyingOrders} طلبات مؤكدة.',
+                style: const TextStyle(color: Color(0xFFFFE9D6), height: 1.75)),
+            const SizedBox(height: 10),
+            ClipRRect(borderRadius: BorderRadius.circular(99),
+              child: LinearProgressIndicator(value: tier.progress, minHeight: 9,
+                  backgroundColor: const Color(0x33FFFFFF), color: const Color(0xFFE3B86B))),
             const SizedBox(height: 8),
-            Text('${fmt(store.points)} نقطة متاحة للاستبدال، و${fmt(store.lifetimePoints)} نقطة مكتسبة في حسابك كله، و${store.qualifyingOrders} طلبات مؤكدة',
-                style: const TextStyle(color: Color(0xFFFFE9D6), height: 1.7)),
-            const SizedBox(height: 8),
-            Text(tier.isTop ? 'وصلتي أعلى عضوية في قُمرية'
-                : 'باقي ليك ${fmt(tier.pointsToNext)} نقطة مكتسبة أو ${tier.ordersToNext} طلبات مؤكدة لعضوية ${tier.nextName}',
-                style: const TextStyle(color: Color(0xFFF3D9E4))),
+            Text(tier.isTop ? 'وصلتي أعلى عضوية، مبروك عليك قُمرية'
+                : 'باقي ليك ${fmt(tier.pointsToNext)} نقطة أو ${tier.ordersToNext} طلبات مؤكدة وتوصلي ${tier.nextName}. أي واحدة تكمليها أول بتوصلك.',
+                style: const TextStyle(color: Color(0xFFF3D9E4), height: 1.7)),
           ])),
-        const SizedBox(height: 16),
-        card('كيف تكسبين النقاط؟',
-            'نقطة واحدة لكل 10 ريالات كاملة من قيمة القطع فقط، بدون الشحن ورسوم الخدمة. مثال: قطع بقيمة 241 ريالاً = 24 نقطة.\n'
-            'النقاط ما بتتضاف عند إرسال الطلب، بتتضاف بعد تأكيد الدفع واكتمال الطلب. ولو اتلغى الطلب أو استُرد مبلغه، بتتخصم نقاطه.'),
+        const SizedBox(height: 20),
+        Text('مسارك خطوة خطوة', style: head(22, plum)),
+        const SizedBox(height: 6),
+        const Text('كل عضوية بتوصليها بالنقاط أو بالطلبات المؤكدة، أيهما يتحقق أولاً.',
+            style: TextStyle(color: muted, height: 1.7)),
+        const SizedBox(height: 14),
+        for (var i = 0; i < 4; i++) ...[
+          Builder(builder: (_) {
+            final current = i == tier.index;
+            final reached = i < tier.index;
+            final needPts = (PointsRules.tierPoints[i] - store.lifetimePoints)
+                .clamp(0, PointsRules.tierPoints[i]);
+            final needOrders = (PointsRules.tierOrders[i] - store.qualifyingOrders)
+                .clamp(0, PointsRules.tierOrders[i]);
+            return Container(
+              padding: const EdgeInsets.all(18),
+              decoration: BoxDecoration(
+                gradient: current ? plumGradient : null,
+                color: current ? null : Colors.white,
+                borderRadius: BorderRadius.circular(22),
+                border: Border.all(color: current ? gold : line, width: current ? 2 : 1),
+              ),
+              child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Container(width: 52, height: 52,
+                  decoration: BoxDecoration(shape: BoxShape.circle,
+                      gradient: reached || current ? goldGradient : null,
+                      color: reached || current ? null : soft),
+                  child: Icon(reached ? Icons.check_rounded : icons[i],
+                      color: reached || current ? Colors.white : muted)),
+                const SizedBox(width: 14),
+                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  Row(children: [
+                    Text(PointsRules.tierNames[i],
+                        style: head(21, current ? Colors.white : plum)),
+                    const SizedBox(width: 8),
+                    if (current)
+                      Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(color: gold, borderRadius: BorderRadius.circular(99)),
+                        child: const Text('إنتي هنا', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 12))),
+                    if (reached)
+                      const Text('وصلتيها', style: TextStyle(color: terracotta, fontWeight: FontWeight.w800)),
+                  ]),
+                  const SizedBox(height: 6),
+                  Text(i == 0 ? 'بتبدأ معاك من أول ما تسجلي حسابك.'
+                      : 'شرطها: ${fmt(PointsRules.tierPoints[i])} نقطة مكتسبة أو ${PointsRules.tierOrders[i]} طلبات مؤكدة.',
+                      style: TextStyle(color: current ? const Color(0xFFFFE9D6) : ink, height: 1.7)),
+                  Text('مزاياها: ${benefits[i]}.',
+                      style: TextStyle(color: current ? const Color(0xFFF3D9E4) : muted, height: 1.7)),
+                  if (!reached && !current)
+                    Text('باقي ليك ليها: ${fmt(needPts)} نقطة أو $needOrders طلبات مؤكدة.',
+                        style: const TextStyle(color: terracotta, fontWeight: FontWeight.w800, height: 1.7)),
+                ])),
+              ]),
+            );
+          }),
+          if (i < 3)
+            Padding(padding: const EdgeInsets.only(right: 45),
+              child: Container(width: 3, height: 26,
+                  color: i < tier.index ? gold : line)),
+        ],
+        const SizedBox(height: 20),
+        info('نقاطك بتزيد كيف؟', Icons.stars_rounded,
+            'كل 10 ريالات كاملة من قيمة القطع = نقطة واحدة. الشحن ورسوم الخدمة ما بيتحسبوا. مثال ساهل: قطع بـ241 ريالاً = 24 نقطة.\n'
+            'النقاط بتتضاف بعد ما نأكد دفعك ويكتمل طلبك، ما عند إرسال الطلب. ولو اتلغى الطلب أو رجعنا ليك المبلغ، نقاطه بتتخصم.'),
         const SizedBox(height: 12),
-        card('كيف تستبدلينها؟',
-            'كل 100 نقطة = كوبون PTS5: خصم 5% على قيمة القطع، بحد أقصى 50 ريالاً. يعني لو القطع بـ400 ريال الخصم 20 ريالاً، ولو بـ2,000 ريال الخصم 50 ريالاً وهو الحد الأقصى.\n'
-            'الاستبدال بينقص نقاطك المتاحة، لكن عضويتك ما بتنزل لأنها محسوبة من كل نقاطك المكتسبة وطلباتك المؤكدة.'),
+        info('تستبدليها كيف؟', Icons.local_offer_rounded,
+            'كل 100 نقطة = كوبون PTS5: خصم 5% على قيمة القطع، وأكبر خصم 50 ريالاً. يعني قطع بـ400 ريال خصمها 20 ريالاً، وقطع بـ2,000 ريال خصمها 50 ريالاً بس لأن ده الحد الأقصى.\n'
+            'لما تستبدلي، نقاطك الجاهزة بتنقص، لكن عضويتك ما بتنزل أبداً.'),
         const SizedBox(height: 12),
-        card('العضويات ومزاياها',
-            'برونزية: من التسجيل، كوبون عضوية 5%.\n'
-            'فضية: 500 نقطة مكتسبة أو 3 طلبات مؤكدة، كوبون عضوية 10%.\n'
-            'ذهبية: 1,500 نقطة مكتسبة أو 8 طلبات مؤكدة، كوبون 15% ونقاط ×1.5.\n'
-            'قُمرية: 4,000 نقطة مكتسبة أو 20 طلباً مؤكداً، كوبون 20% ونقاط ×2 وشحن مجاني دائماً.\n'
-            'الوصول لأي عضوية بيكون بالنقاط أو الطلبات، أيهما يتحقق أولاً.'),
-        const SizedBox(height: 12),
-        card('مثال محسوب',
-            'قطع بقيمة 241 ريالاً في 3 طلبات مؤكدة: النقاط 24 نقطة (241 ÷ 10)، والعضوية فضية لأن الطلبات المؤكدة وصلت 3، حتى لو النقاط أقل من 500.'),
+        info('مثال من طلباتك', Icons.lightbulb_outline_rounded,
+            'لو قطعك بـ241 ريالاً وعندك 3 طلبات مؤكدة: نقاطك 24 نقطة، وعضويتك فضية لأنك كملتي 3 طلبات، حتى لو نقاطك لسه ما وصلت 500.'),
       ]),
     );
   }
