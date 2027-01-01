@@ -4,6 +4,7 @@ import 'dart:io' show Platform;
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'package:webview_flutter_wkwebview/webview_flutter_wkwebview.dart';
@@ -16,6 +17,28 @@ const _gold = Color(0xFFC4964A);
 /// SHEIN Saudi on www (m. loops through risk/challenge far more often in
 /// embedded WebViews, and a solved check there often bounces straight back
 /// with "verification failed").
+/// Real fetch progress (0-100) from actual stages, never a fake timer:
+/// opening the link, page loaded, then extraction attempts against the
+/// attempt budget, partial product data, and completion.
+int fetchProgressPercent({
+  required String stage,
+  int attempts = 0,
+  int maxAttempts = 28,
+}) {
+  final pct = switch (stage) {
+    'opening' => 8,
+    'page_started' => 25,
+    'page_loaded' => 45,
+    'extracting' =>
+      50 + (attempts.clamp(0, maxAttempts) / maxAttempts * 35).round(),
+    'product_seen' => 88,
+    'challenge' => 40,
+    'done' => 100,
+    _ => 5,
+  };
+  return pct.clamp(0, 100);
+}
+
 String _productUrl(String goodsId) =>
     'https://www.shein.com/sa/product-p-$goodsId.html';
 
@@ -158,11 +181,49 @@ bool _isChallengeUrl(String? url) =>
         url.contains('captcha') ||
         url.contains('/challenge'));
 
+/// Strict challenge verdict. A product page contains image *sliders* and
+/// "verify" badges, so generic class matches must never count: only a
+/// challenge URL, a visible captcha element, or explicit verify text
+/// while NO product data is present. (False positives here looped
+/// watch->solved->extract, re-arming the deadline every round: the
+/// "very long then fails" fetch.)
+bool isStrictChallenge({
+  required String url,
+  required bool visibleCaptcha,
+  required bool verifyText,
+  required bool hasProductData,
+}) {
+  if (_isChallengeUrl(url)) return true;
+  if (hasProductData) return false;
+  return visibleCaptcha || verifyText;
+}
+
+/// Fetch budget: fail fast with a retry card instead of spinning for
+/// minutes. Challenge solving gets its own longer allowance, counted
+/// only while a real challenge is on screen.
+const fetchBudget = Duration(seconds: 40);
+const challengeBudget = Duration(seconds: 150);
+const maxExtractAttempts = 28;
+const extractInterval = Duration(milliseconds: 900);
+const extractJsTimeout = Duration(seconds: 3);
+
+/// Successful fetch cache: repeat taps on the same goods_id open
+/// instantly; older entries are only a fallback after a failed live
+/// fetch and are flagged stale so price is re-confirmed before order.
+const cacheFreshFor = Duration(minutes: 30);
+const cacheFallbackFor = Duration(hours: 24);
+bool cacheIsFresh(int cachedAtMs, int nowMs) =>
+    nowMs - cachedAtMs >= 0 &&
+    nowMs - cachedAtMs <= cacheFreshFor.inMilliseconds;
+bool cacheIsUsableFallback(int cachedAtMs, int nowMs) =>
+    nowMs - cachedAtMs >= 0 &&
+    nowMs - cachedAtMs <= cacheFallbackFor.inMilliseconds;
+
 const _extractJs = r'''
 (() => {
   // Auto-dismiss cookie / app-install banners that cover the product.
   try {
-    document.querySelectorAll('button,a,div,span').forEach((e) => {
+    Array.from(document.querySelectorAll('button')).slice(0, 40).forEach((e) => {
       const t = (e.textContent || '').trim();
       if (/^(accept|accept all|قبول|موافق|agree)$/i.test(t) && e.offsetParent) e.click();
     });
@@ -172,7 +233,11 @@ const _extractJs = r'''
     const el = document.querySelector('meta[property="' + p + '"],meta[name="' + p + '"]');
     return el ? (el.getAttribute('content') || '') : '';
   };
-  const html = document.documentElement ? document.documentElement.innerHTML : '';
+  // Never serialize the whole document (multi-MB on SHEIN, blocks the
+  // WKWebView main thread every poll). Head meta + script JSON only.
+  const html = (document.head ? document.head.innerHTML : '') +
+    Array.from(document.querySelectorAll('script:not([src])')).slice(0, 30)
+      .map((sc) => (sc.textContent || '').slice(0, 200000)).join('\n');
   const pick = (re) => { const m = html.match(re); return m ? m[1] : ''; };
   // JSON-LD product block, when present, is the page's own product.
   let ld = {};
@@ -216,8 +281,9 @@ const _extractJs = r'''
   let sale = 0, retail = 0, priceSource = '';
   const gidEarly = ((location.href.match(/product-p-(\d+)/) ||
     location.href.match(/-p-(\d{6,})(?:-cat-|\.html)/) || [])[1] || '');
+  let priceNodes = 0;
   const scanPrices = (node, depth) => {
-    if (!node || depth > 9) return;
+    if (!node || depth > 9 || ++priceNodes > 4000) return;
     if (typeof node === 'string') {
       if (node.length > 200 && /salePrice|retailPrice/.test(node)) {
         try { scanPrices(JSON.parse(node), depth + 1); } catch (_) {}
@@ -347,12 +413,20 @@ const _extractJs = r'''
       colorMap.set(name.toLowerCase(), {name: name, image: u});
     }
   };
+  let colorNodes = 0;
   const walkColors = (node, depth) => {
-    if (!node || depth > 9 || colorMap.size >= 16) return;
+    if (!node || depth > 9 || colorMap.size >= 16 || ++colorNodes > 4000) return;
     if (Array.isArray(node)) { node.forEach((n) => walkColors(n, depth + 1)); return; }
     if (typeof node === 'object') {
       const attrName = String(node.attr_name || node.attrName || node.name || '');
       const vals = node.attr_value_list || node.attrValueList || node.values;
+      if (/size|المقاس/i.test(attrName) && Array.isArray(vals)) {
+        vals.forEach((v) => {
+          const n = v && typeof v === 'object'
+            ? String(v.attr_value_name || v.attrValueName || v.name || '') : String(v || '');
+          if (/^(XS|S|M|L|XL|2XL|3XL|4XL|5XL)$/.test(n.trim())) sizeSet.add(n.trim());
+        });
+      }
       if (/color|colour|اللون/i.test(attrName) && Array.isArray(vals)) {
         vals.forEach((v) => {
           if (v && typeof v === 'object') {
@@ -391,7 +465,7 @@ const _extractJs = r'''
   // Search-result candidates with context, so Dart can pick the exact
   // code match (href/text carries the code) or the first true result.
   const cand = [];
-  document.querySelectorAll('a[href]').forEach((a) => {
+  if (!gid) document.querySelectorAll('a[href]').forEach((a) => {
     const h = a.getAttribute('href') || '';
     const id = gidOf(h);
     if (id && !cand.some((c) => c.id === id)) {
@@ -430,8 +504,9 @@ const _extractJs = r'''
   // 1) Structured page data for THIS product: walk gbProductDetail /
   // productIntroData, collecting gallery arrays (detail_image etc.).
   const galleryKeys = /^(detail_image|detail_images|goods_imgs|product_imgs|origin_image|original_img|goods_img)$/i;
+  let imgNodes = 0;
   const walk = (node, depth) => {
-    if (!node || depth > 8 || imgMap.size >= 12) return;
+    if (!node || depth > 8 || imgMap.size >= 12 || ++imgNodes > 4000) return;
     if (Array.isArray(node)) { node.forEach((n) => walk(n, depth + 1)); return; }
     if (typeof node === 'object') {
       const nid = String(node.goods_id || node.goodsId || '');
@@ -441,6 +516,9 @@ const _extractJs = r'''
         const v = node[k];
         if (galleryKeys.test(k)) {
           if (typeof v === 'string') addImg(v);
+          else if (Array.isArray(v)) v.forEach((e) => {
+            if (typeof e === 'string') addImg(e); else walk(e, depth + 1);
+          });
           else walk(v, depth + 1);
         } else if (v && typeof v === 'object') walk(v, depth + 1);
       });
@@ -450,11 +528,11 @@ const _extractJs = r'''
   try { walk(window.productIntroData, 0); } catch (_) {}
   // 2) detail_image arrays embedded in script text.
   const segRe = /"detail_images?"\s*:\s*\[([\s\S]{0,8000}?)\]/g;
-  let seg;
-  while ((seg = segRe.exec(html)) !== null && imgMap.size < 12) {
+  let segMatch;
+  while ((segMatch = segRe.exec(html)) !== null && imgMap.size < 12) {
     const urlRe = /https?:\\?\/\\?\/[^"'\s]+?\.(?:jpe?g|png|webp)/gi;
     let um;
-    while ((um = urlRe.exec(seg[1])) !== null) addImg(um[0]);
+    while ((um = urlRe.exec(segMatch[1])) !== null) addImg(um[0]);
   }
   // 3) DOM gallery only (carousel/swiper/thumbnails near top), largest
   // srcset entry per img — never every variant.
@@ -472,15 +550,35 @@ const _extractJs = r'''
     addImg(best);
   });
   const imgSet = Array.from(imgMap.values()).slice(0, 12);
-  const bodyText = document.body ? document.body.innerText.slice(0, 4000) : '';
+  const hasProductData = !!(title && price > 0 && image);
+  let visibleCaptcha = false, verifyText = false;
+  if (!hasProductData) {
+    document.querySelectorAll('[class*="captcha"],[id*="captcha"],iframe[src*="captcha"],iframe[src*="challenge"]').forEach((e) => {
+      const r = e.getBoundingClientRect();
+      if (r.width > 40 && r.height > 20) visibleCaptcha = true;
+    });
+    const bodyText = document.body ? (document.body.textContent || '').slice(0, 6000) : '';
+    verifyText = /slide to verify|verify you are human|are you a robot|security verification|drag the slider|اسحب للتحقق/i.test(bodyText);
+  }
   const challenge = /risk\/challenge|captcha_type|\/challenge/.test(url) ||
-    !!document.querySelector('[class*="captcha"],[id*="captcha"],[class*="verify"],[class*="slider"],iframe[src*="captcha"],iframe[src*="challenge"]') ||
-    /slide to verify|verify you are human|are you a robot|verification failed|security verification|drag the slider/i.test(bodyText);
+    (!hasProductData && (visibleCaptcha || verifyText));
+  const soldOut = !price && /sold out|out of stock|نفدت|غير متوفر/i.test(
+    document.body ? (document.body.textContent || '').slice(0, 6000) : '');
+  // Same-origin API hints from resource timing, to learn SHEIN's product
+  // endpoint from a real device session (names only, no payloads).
+  let apiHints = [];
+  try {
+    apiHints = performance.getEntriesByType('resource')
+      .map((e) => e.name).filter((u) => /api|bff/i.test(u) && /goods|product|detail/i.test(u))
+      .slice(0, 5).map((u) => u.split('?')[0].slice(0, 160));
+  } catch (_) {}
   return JSON.stringify({
     title: title, image: image, priceSar: price || 0, oldPriceSar: retail || 0,
     sizes: Array.from(sizeSet), colors: colorOptions.map((c) => c.name), colorOptions: colorOptions,
     goodsId: gid, url: url, canonical: canonical, challenge: challenge, images: imgSet.slice(0, 12),
-    candidates: cand.slice(0, 20), priceDebug: priceDebug
+    candidates: cand.slice(0, 20), priceDebug: priceDebug,
+    visibleCaptcha: visibleCaptcha, verifyText: verifyText,
+    hasProductData: hasProductData, soldOut: soldOut, apiHints: apiHints
   });
 })()
 ''';
@@ -523,6 +621,20 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
   int _codeUrlIndex = 0;
   String _lastReason = 'start';
   int _reloads = 0;
+  int _progress = 8;
+  String _progressStage = 'فتح صفحة القطعة';
+
+  void _setProgress(String stage, String label) {
+    final pct = fetchProgressPercent(stage: stage, attempts: _attempts);
+    if (!mounted) return;
+    // Progress only moves forward within one fetch.
+    if (pct >= _progress || stage == 'opening') {
+      setState(() {
+        _progress = pct;
+        _progressStage = label;
+      });
+    }
+  }
 
   String get _userAgent => Platform.isIOS
       ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) '
@@ -554,6 +666,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
       ..setNavigationDelegate(
         NavigationDelegate(
           onPageStarted: (url) {
+            _setProgress('page_started', 'فتح صفحة القطعة');
             if (_isChallengeUrl(url)) _showChallenge();
           },
           onPageFinished: (url) {
@@ -565,6 +678,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
               // Challenge solved and SHEIN moved on: let cookies settle.
               _onChallengeSolved();
             } else {
+              _setProgress('page_loaded', 'قراءة السعر بعد الخصم');
               _scheduleExtract(const Duration(milliseconds: 1200));
             }
           },
@@ -597,6 +711,9 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
 
     // Never clear cache/cookies: SHEIN's pass cookie from a solved check
     // must survive, or every fetch bounces back into verification.
+    if (_expectedId != null) {
+      _tryFreshCache(_expectedId!);
+    }
     if (_targetUrl == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _showFailed());
     } else {
@@ -606,10 +723,52 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
     _armDeadline();
   }
 
+  DateTime _startedAt = DateTime.now();
   void _armDeadline() {
     _deadline?.cancel();
-    // Generous: solving a check by hand takes time.
-    _deadline = Timer(const Duration(seconds: 240), _showFailed);
+    // Fail fast: 40s of fetching, or 150s total while a real challenge
+    // is being solved by hand. Never re-armed in a loop.
+    final budget = _challengeVisible ? challengeBudget : fetchBudget;
+    final left = budget - DateTime.now().difference(_startedAt);
+    _deadline = Timer(
+      left.isNegative ? Duration.zero : left,
+      _showFailed,
+    );
+  }
+
+  Map<String, dynamic>? _cachedFallback;
+  Future<void> _tryFreshCache(String goodsId) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('gomriya_fetch_$goodsId');
+      if (raw == null) return;
+      final entry = (jsonDecode(raw) as Map).cast<String, dynamic>();
+      final at = (entry['cachedAt'] as num?)?.toInt() ?? 0;
+      final data = (entry['data'] as Map?)?.cast<String, dynamic>();
+      if (data == null) return;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (cacheIsUsableFallback(at, now)) {
+        _cachedFallback = {...data, 'staleCache': true, 'cachedAt': at};
+      }
+      if (cacheIsFresh(at, now) && isAcceptableProductData(data, goodsId)) {
+        _finish(data);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveCache(Map<String, dynamic> d) async {
+    final id = '${d['goodsId'] ?? ''}';
+    if (id.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        'gomriya_fetch_$id',
+        jsonEncode({
+          'cachedAt': DateTime.now().millisecondsSinceEpoch,
+          'data': d,
+        }),
+      );
+    } catch (_) {}
   }
 
   void _load(String url) {
@@ -636,6 +795,10 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
 
   void _showFailed() {
     if (_done || !mounted) return;
+    if (_cachedFallback != null && _lastReason != 'sold_out') {
+      _finish(_cachedFallback);
+      return;
+    }
     _poll?.cancel();
     _deadline?.cancel();
     setState(() {
@@ -645,6 +808,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
   }
 
   void _retryManually() {
+    _progress = 8;
     setState(() {
       _failed = false;
       _challengeVisible = false;
@@ -658,6 +822,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
       _codeUrlIndex = 0;
       _expectedId = expectedGoodsIdOf(widget.input);
     });
+    _startedAt = DateTime.now();
     _armDeadline();
     // Reload the original target; cookies from any solved check persist in
     // the WebView store, so the second pass usually goes straight through.
@@ -667,6 +832,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
   void _showChallenge() {
     if (!_challengeVisible && mounted) {
       setState(() => _challengeVisible = true);
+      _armDeadline();
     }
   }
 
@@ -688,7 +854,6 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
   void _onChallengeSolved() {
     _poll?.cancel();
     _challengeRounds++;
-    _attempts = 0;
     if (mounted) setState(() => _challengeVisible = false);
     _armDeadline();
     // Give SHEIN a few seconds to set pass cookies / redirect, then read.
@@ -705,11 +870,12 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
     if (_done || _failed || _extracting || !mounted) return;
     if (_challengeVisible) return;
     _extracting = true;
+    _setProgress('extracting', 'قراءة السعر والمقاسات والألوان');
     Map<String, dynamic> d;
     try {
       final raw = await _controller
           .runJavaScriptReturningResult(_extractJs)
-          .timeout(const Duration(seconds: 8));
+          .timeout(extractJsTimeout);
       var s = raw.toString();
       if (s.startsWith('"')) s = jsonDecode(s) as String;
       d = (jsonDecode(s) as Map).cast<String, dynamic>();
@@ -727,7 +893,16 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
     );
     // Challenge first: never navigate/reload over a verification screen,
     // and always reveal it so the customer can solve it.
-    if (d['challenge'] == true || _isChallengeUrl('${d['url'] ?? ''}')) {
+    final strictChallenge = isStrictChallenge(
+      url: '${d['url'] ?? ''}',
+      visibleCaptcha: d['visibleCaptcha'] == true,
+      verifyText: d['verifyText'] == true,
+      hasProductData: d['hasProductData'] == true,
+    );
+    if ((d['apiHints'] as List?)?.isNotEmpty == true) {
+      debugPrint('[gomriya-resolver] apiHints=${d['apiHints']}');
+    }
+    if (strictChallenge) {
       _lastReason = 'challenge';
       if (_challengeRounds >= 3) {
         _showFailed();
@@ -735,6 +910,11 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
       }
       _showChallenge();
       _watchChallenge();
+      return;
+    }
+    if (d['soldOut'] == true && _attempts >= 3) {
+      _lastReason = 'sold_out';
+      _showFailed();
       return;
     }
     final image = '${d['image'] ?? ''}'.trim();
@@ -747,6 +927,9 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
     final pageId = goodsIdOf(pageUrl) ?? goodsIdOf('${d['canonical'] ?? ''}');
     if (_expectedId == null && pageId != null) _expectedId = pageId;
     final idMatches = _expectedId != null && pageId == _expectedId;
+    if ('${d['title'] ?? ''}'.isNotEmpty && (d['priceSar'] as num? ?? 0) > 0) {
+      _setProgress('product_seen', 'تجهيز قطعتك');
+    }
     if (isAcceptableProductData(d, _expectedId)) {
       // Normalise so the product page always has image + id.
       if (!image.startsWith('http')) {
@@ -759,15 +942,15 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
         }
       }
       d['goodsId'] = pageId ?? _expectedId;
+      _saveCache(d);
       _finish(d);
       return;
     }
     // On the exact product page but data still settling (price/image not
     // rendered yet): keep extracting in place, reload once if stuck.
-    if (onProductPage && idMatches && _attempts >= 18 && _reloads < 2) {
+    if (onProductPage && idMatches && _attempts >= 10 && _reloads < 1) {
       _reloads++;
-      _reloadedIncomplete = _reloads >= 2;
-      _attempts = 0;
+      _reloadedIncomplete = _reloads >= 1;
       _load(_productUrl(_expectedId!));
       _scheduleExtract(const Duration(seconds: 2));
       return;
@@ -797,7 +980,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
       if (pick != null) {
         _expectedId = '${pick['id']}';
         _navigatedToProduct = _expectedId;
-        _attempts = 0;
+
         _load(_productUrl(_expectedId!));
         return;
       }
@@ -806,7 +989,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
         final urls = codeSearchUrls(_code!);
         if (_codeUrlIndex + 1 < urls.length) {
           _codeUrlIndex++;
-          _attempts = 0;
+
           _load(urls[_codeUrlIndex]);
           return;
         }
@@ -816,7 +999,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
     // exact product page for the expected id, never accept other ids.
     if (_expectedId != null && _navigatedToProduct != _expectedId) {
       _navigatedToProduct = _expectedId;
-      _attempts = 0;
+
       _load(_productUrl(_expectedId!));
       return;
     }
@@ -825,7 +1008,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
     final gid = '${d['goodsId'] ?? ''}';
     final currentUrl = '${d['url'] ?? ''}';
 
-    if (d['challenge'] == true || _isChallengeUrl(currentUrl)) {
+    if (strictChallenge) {
       // Bounced back into a check after solving once: one clean retry of
       // the product page (pass cookies usually stick), then show the
       // check again for a second solve, then the Arabic retry card.
@@ -858,11 +1041,11 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
   void _retry() {
     _attempts++;
     debugPrint('[gomriya-resolver] retry attempt=$_attempts reason=$_lastReason expected=$_expectedId');
-    if (_attempts > 90) {
+    if (_attempts > maxExtractAttempts) {
       _showFailed();
       return;
     }
-    _scheduleExtract(const Duration(milliseconds: 1800));
+    _scheduleExtract(extractInterval);
   }
 
   @override
@@ -900,7 +1083,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
                     alignment: Alignment.center,
                     child: _failed
                         ? const SizedBox.shrink()
-                        : const _FetchingOverlay(),
+                        : _FetchingOverlay(progress: _progress, stageLabel: _progressStage),
                   ),
                 if (_failed)
                   Positioned(
@@ -1069,7 +1252,9 @@ class _FlyingDoveState extends State<_FlyingDove>
 /// rotate every few seconds in a different shuffled order each fetch,
 /// and progress steps advancing while we wait.
 class _FetchingOverlay extends StatefulWidget {
-  const _FetchingOverlay();
+  const _FetchingOverlay({this.progress = 8, this.stageLabel = ''});
+  final int progress;
+  final String stageLabel;
   @override
   State<_FetchingOverlay> createState() => _FetchingOverlayState();
 }
@@ -1103,12 +1288,41 @@ class _FetchingOverlayState extends State<_FetchingOverlay> {
 
   @override
   Widget build(BuildContext context) {
-    final step = math.min(_i, _steps.length - 1);
+    final step = widget.progress >= 85 ? 2 : widget.progress >= 45 ? 1 : 0;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         const _FlyingDove(),
         const SizedBox(height: 20),
+        Text(
+          '${widget.progress}%',
+          style: const TextStyle(
+            color: _plum,
+            fontSize: 30,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        const SizedBox(height: 8),
+        SizedBox(
+          width: 220,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(99),
+            child: LinearProgressIndicator(
+              value: widget.progress / 100,
+              minHeight: 8,
+              backgroundColor: const Color(0xFFF0E2D8),
+              color: _gold,
+            ),
+          ),
+        ),
+        if (widget.stageLabel.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Text(
+            widget.stageLabel,
+            style: const TextStyle(color: _plum, fontWeight: FontWeight.w700),
+          ),
+        ],
+        const SizedBox(height: 14),
         AnimatedSwitcher(
           duration: const Duration(milliseconds: 450),
           child: Text(

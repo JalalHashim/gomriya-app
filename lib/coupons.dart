@@ -22,6 +22,7 @@ class CouponRules {
           'TIER10': 10,
           'TIER15': 15,
           'TIER20': 20,
+          'REF10': 10,
         }[code] ??
         0;
   }
@@ -40,6 +41,7 @@ class CouponRules {
         'TIER10',
         'TIER15',
         'TIER20',
+        'REF10',
       }.contains(code);
 
   static String categoryFor(String code, [String title = '']) {
@@ -49,6 +51,7 @@ class CouponRules {
     if (code.startsWith('WHEEL') || title.contains('عجلة')) {
       return 'عجلة ومفاجآت';
     }
+    if (code == 'REF10' || title.contains('دعوة')) return 'الدعوات';
     if (code == 'FREE300' || title.contains('شحن')) return 'الشحن';
     if (code == 'GMR15' || title.contains('أهلاً')) return 'الترحيب';
     return 'عروض قُمرية';
@@ -145,6 +148,7 @@ class CouponRules {
     }
     if (code.startsWith('WHEEL')) return title.contains('فزتي');
     if (code == 'PTS5') return title.contains('نقاطك');
+    if (code == 'REF10') return title.contains('دعوة');
     return false;
   }
 
@@ -170,8 +174,36 @@ class CouponRules {
       )
       .length;
 
+  /// Minimum products value (SAR) before a coupon may be applied.
+  static double minSpendSar(String code) => code == 'FREE300' ? 300 : 0;
+
+  /// Cart-level eligibility: a coupon with a minimum spend can never be
+  /// applied (or kept applied) below that spend. Returns an Arabic
+  /// error for the customer, or null when the cart qualifies.
+  static String? cartError(String code, double cartSar) {
+    final min = minSpendSar(code);
+    if (min > 0 && cartSar < min) {
+      final left = (min - cartSar).ceil();
+      return 'هذا الكوبون لطلب ${min.toInt()} ريال فأكثر، باقي ليك $left ريال في سلتك';
+    }
+    return null;
+  }
+
+  /// Incentive coupons live for hours, never weeks: any stored expiry
+  /// further out than this is pulled back (old seeded rows showed
+  /// 711/1441-hour countdowns on device).
+  static const maxExpiryHours = 72;
+
+  static DateTime cappedExpiry(DateTime expiresAt, {DateTime? now}) {
+    final cap = (now ?? DateTime.now()).add(
+      const Duration(hours: maxExpiryHours),
+    );
+    return expiresAt.isAfter(cap) ? cap : expiresAt;
+  }
+
   static String benefitFor(String code, int percent) {
     if (code == 'FREE300') return 'شحن مجاني لطلب فوق 300 ريال';
+    if (code == 'REF10') return 'خصم 10% على قيمة القطع، هدية دعوة صديقتك';
     if (code == 'PTS5') return 'خصم 5% على قيمة القطع، بحد أقصى 50 ريالاً';
     if (isBirthdayCode(code)) return 'خصم 20% على قيمة القطع في عيد ميلادك';
     if (percent > 0) return 'خصم $percent% على قيمة القطع';
@@ -223,7 +255,7 @@ class CouponDrip {
       shippingDelayDays: n('shipping_delay_days', 4),
       tierDelayDays: n('tier_delay_days', 7),
       inactivityDays: n('inactivity_days', 3),
-      expiryHours: n('expiry_hours', n('expiry_days', 2) * 24),
+      expiryHours: n('expiry_hours', n('expiry_days', 2) * 24).clamp(1, CouponRules.maxExpiryHours),
     );
   }
 

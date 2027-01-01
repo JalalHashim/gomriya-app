@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -21,6 +22,8 @@ import 'package:geolocator/geolocator.dart';
 import 'bankak_ocr.dart';
 import 'points.dart';
 import 'coupons.dart';
+import 'order_items.dart';
+import 'referral.dart';
 import 'splash_rotation.dart';
 import 'apple_map.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart' as gmaps;
@@ -1144,6 +1147,9 @@ class Store extends ChangeNotifier {
   List<Map<String, dynamic>> orders = [];
   List<String> favourites = [];
   String? coupon;
+  String referralCode = '';
+  String pendingReferralCode = '';
+  List<String> usedCoupons = [];
   static const rate = 3519;
   static const servicePct = 0.08;
 
@@ -1168,6 +1174,13 @@ class Store extends ChangeNotifier {
     cart = _decode(_p!.getString('cart'));
     orders = _decode(_p!.getString('orders'));
     favourites = _p!.getStringList('favourites') ?? [];
+    referralCode = _p!.getString('referralCode') ?? '';
+    pendingReferralCode = _p!.getString('pendingReferralCode') ?? '';
+    usedCoupons = _p!.getStringList('usedCoupons') ?? [];
+    coupon = _p!.getString('appliedCoupon');
+    if (coupon != null && CouponRules.cartError(coupon!, cartSar) != null) {
+      coupon = null;
+    }
     notifyListeners();
   }
 
@@ -1197,6 +1210,14 @@ class Store extends ChangeNotifier {
     await _p!.setString('cart', jsonEncode(cart));
     await _p!.setString('orders', jsonEncode(orders));
     await _p!.setStringList('favourites', favourites);
+    await _p!.setString('referralCode', referralCode);
+    await _p!.setString('pendingReferralCode', pendingReferralCode);
+    await _p!.setStringList('usedCoupons', usedCoupons);
+    if (coupon == null) {
+      await _p!.remove('appliedCoupon');
+    } else {
+      await _p!.setString('appliedCoupon', coupon!);
+    }
     notifyListeners();
   }
 
@@ -1245,6 +1266,19 @@ class Store extends ChangeNotifier {
 
   double get totalSar => cartSar + shipSar + serviceSar - discountSar;
   int get totalSdg => (totalSar * rate).round();
+
+  /// A coupon whose conditions the cart no longer meets (e.g. FREE300
+  /// after removing items below 300 SAR) is removed immediately, so it
+  /// can never discount an order it does not qualify for.
+  bool enforceCouponForCart() {
+    if (coupon != null &&
+        (CouponRules.cartError(coupon!, cartSar) != null ||
+            usedCoupons.contains(coupon))) {
+      coupon = null;
+      return true;
+    }
+    return false;
+  }
 
   bool get validPhone => RegExp(
     r'^\+(249\d{9}|966\d{9}|974\d{8}|971\d{9}|965\d{8}|968\d{8}|973\d{8})$',
@@ -1343,7 +1377,7 @@ class Store extends ChangeNotifier {
             'title': 'عضوية $tierName',
             'percent': couponPct[code],
             'expires_at': DateTime.now()
-                .add(const Duration(days: 60))
+                .add(const Duration(hours: 48))
                 .toIso8601String(),
           });
         }
@@ -1401,7 +1435,7 @@ class Store extends ChangeNotifier {
             'title': 'عجلة قُمرية — فزتي',
             'percent': couponPct[result] ?? 0,
             'expires_at': DateTime.now()
-                .add(const Duration(days: 7))
+                .add(const Duration(hours: 48))
                 .toIso8601String(),
           });
         }
@@ -1440,6 +1474,7 @@ class Store extends ChangeNotifier {
         'qty': 1,
       });
     }
+    enforceCouponForCart();
     save();
   }
 
@@ -1503,7 +1538,9 @@ class Store extends ChangeNotifier {
         remote.add({
           'remoteId': m['id'],
           'no': m['order_no'] ?? m['id'],
-          'items': m['items'] is String ? m['items'] : '${m['items']}',
+          'items': m['items'] is String
+              ? m['items']
+              : orderItemsSummary({'itemsData': m['items']}),
           'totalSdg': m['total_sdg'] ?? 0,
           'status': m['status'] ?? 'بانتظار تأكيد الدفع',
           'paymentStatus': m['payment_status'] ?? 'pending',
@@ -1556,6 +1593,7 @@ class Store extends ChangeNotifier {
         await save();
       }
       await reconcilePoints();
+      await rewardReferralIfEligible();
     } catch (_) {
     } finally {
       syncingOrders = false;
@@ -1681,6 +1719,25 @@ class Store extends ChangeNotifier {
       rows = rows
           .where((r) => CouponRules.isEligible(r, tierIndex: tierIndex))
           .toList();
+      // Pull back absurd stored expiries (711/1441h on device) to the
+      // hour-based cap, in the DB and in what she sees.
+      for (final r in rows) {
+        if (CouponRules.isBirthdayCode('${r['code']}')) continue;
+        if (CouponRules.statusFor(r) != 'active') continue;
+        final exp = DateTime.tryParse('${r['expires_at'] ?? ''}');
+        if (exp == null) continue;
+        final capped = CouponRules.cappedExpiry(exp);
+        if (capped.isBefore(exp)) {
+          r['expires_at'] = capped.toUtc().toIso8601String();
+          try {
+            await client
+                .from('coupons')
+                .update({'expires_at': r['expires_at']})
+                .eq('id', r['id']);
+          } catch (_) {}
+        }
+        if (usedCoupons.contains('${r['code']}')) r['used'] = true;
+      }
       rows = CouponRules.dedupe(rows);
       rows.sort((a, b) {
         int rank(Map<String, dynamic> r) => switch (CouponRules.statusFor(r)) {
@@ -1702,6 +1759,9 @@ class Store extends ChangeNotifier {
   /// Birthday codes additionally require a registered DOB in-window.
   Future<String?> validateCoupon(String code) async {
     if (!CouponRules.isKnownCode(code)) return 'هذا الكوبون غير صالح';
+    if (usedCoupons.contains(code)) return 'هذا الكوبون استُعمل من قبل';
+    final cartErr = CouponRules.cartError(code, cartSar);
+    if (cartErr != null) return cartErr;
     if (!CouponRules.isEligibleCode(code, tierIndex: tierIndex)) {
       return 'هذا الكوبون ما متاح لعضويتك الحالية';
     }
@@ -1725,23 +1785,35 @@ class Store extends ChangeNotifier {
           .eq('user_id', uid)
           .eq('code', code);
       if ((rows as List).isEmpty) return 'هذا الكوبون غير موجود في حسابك';
-      final row = (rows.first as Map).cast<String, dynamic>();
-      if (!CouponRules.isEligible(row, tierIndex: tierIndex)) {
-        return 'هذا الكوبون غير متاح في حسابك';
+      final all = (rows as List)
+          .whereType<Map>()
+          .map((e) => e.cast<String, dynamic>())
+          .toList();
+      final usable = all.where(
+        (r) =>
+            CouponRules.isEligible(r, tierIndex: tierIndex) &&
+            CouponRules.statusFor(r) == 'active',
+      );
+      if (usable.isNotEmpty) return null;
+      if (all.any((r) => r['used'] == true)) {
+        return 'هذا الكوبون استُعمل من قبل';
       }
-      if (row['used'] == true) return 'هذا الكوبون استُعمل من قبل';
-      final exp = DateTime.tryParse('${row['expires_at'] ?? ''}');
-      if (exp != null && exp.isBefore(DateTime.now())) {
+      if (all.any((r) => CouponRules.statusFor(r) == 'expired')) {
         return 'هذا الكوبون انتهت صلاحيته';
       }
-      return null;
+      return 'هذا الكوبون غير متاح في حسابك';
     } catch (_) {
       return null; // offline: don't block, consumption retries at order
     }
   }
 
+  /// Single-use, enforced locally the moment an order is placed (even
+  /// offline) and in the DB on sync. A consumed coupon can never be
+  /// applied again.
   Future<void> _consumeCoupon(String? code) async {
     if (code == null) return;
+    if (!usedCoupons.contains(code)) usedCoupons.add(code);
+    if (coupon == code) coupon = null;
     try {
       final client = Supabase.instance.client;
       final uid = client.auth.currentUser?.id;
@@ -1750,7 +1822,8 @@ class Store extends ChangeNotifier {
           .from('coupons')
           .update({'used': true})
           .eq('user_id', uid)
-          .eq('code', code);
+          .eq('code', code)
+          .eq('used', false);
     } catch (_) {}
   }
 
@@ -1798,7 +1871,7 @@ class Store extends ChangeNotifier {
           'title': 'نقاطك: خصم 5% حتى 50 ريالاً',
           'percent': PointsRules.redeemPercent,
           'expires_at': DateTime.now()
-              .add(const Duration(days: 30))
+              .add(const Duration(hours: CouponRules.maxExpiryHours))
               .toIso8601String(),
         });
       }
@@ -1921,6 +1994,7 @@ class Store extends ChangeNotifier {
               {'bankak_notice_url': order['noticeUrl']}).eq('id', order['remoteId']);
           order['noticeAttached'] = true;
         }
+        await _consumeCoupon(order['coupon'] as String?);
         order['syncPending'] = order['noticeUploadFailed'] == true;
         return true;
       }
@@ -1987,6 +2061,101 @@ class Store extends ChangeNotifier {
   }
 
 
+
+  // ---- Referral invite -------------------------------------------------
+  // One code per customer (server-generated, unique). Invitee claims it
+  // once and receives REF10; the referrer earns 100 points (counting
+  // toward lifetime/membership) only after the invitee's first
+  // payment-confirmed order. All enforcement is server-side in the
+  // claim_referral / reward_referral_for_order RPCs (schema-additions).
+  Future<String> ensureReferralCode() async {
+    if (referralCode.isNotEmpty) return referralCode;
+    try {
+      final res = await Supabase.instance.client.rpc(
+        'ensure_referral_code',
+      );
+      final code = '${res ?? ''}'.trim();
+      if (ReferralRules.isValidCode(code)) {
+        referralCode = ReferralRules.normalizeCode(code);
+        await save();
+      }
+    } catch (_) {}
+    return referralCode;
+  }
+
+  Future<String?> claimReferral(String rawCode) async {
+    final code = ReferralRules.normalizeCode(rawCode);
+    if (!ReferralRules.isValidCode(code)) {
+      return 'كود الدعوة ما صحيح، تأكدي منه وحاولي مرة أخرى';
+    }
+    if (code == referralCode) return 'ما بتقدري تستعملي كود دعوتك بنفسك';
+    try {
+      final res = await Supabase.instance.client.rpc(
+        'claim_referral',
+        params: {'p_code': code},
+      );
+      final status = '${(res as Map?)?['status'] ?? ''}';
+      if (status == 'claimed' || status == 'already_claimed') {
+        pendingReferralCode = '';
+        await save();
+        return status == 'claimed'
+            ? 'وصلتك هدية الدعوة: كوبون REF10 خصم 10% في كوبوناتك'
+            : 'كود الدعوة مسجل في حسابك من قبل';
+      }
+      return switch (status) {
+        'self' => 'ما بتقدري تستعملي كود دعوتك بنفسك',
+        'not_found' => 'كود الدعوة ما موجود، تأكدي منه',
+        'already_ordered' => 'الدعوة للزبونات الجدد قبل أول طلب',
+        'duplicate' => 'الحساب ده مسجل بدعوة من قبل',
+        _ => 'ما قدرنا نسجل الدعوة هسي، حاولي بعد قليل',
+      };
+    } catch (_) {
+      // Offline / SQL not deployed yet: keep it pending, retry on login.
+      pendingReferralCode = code;
+      await save();
+      return 'حنسجل كود الدعوة أول ما يتوفر الاتصال';
+    }
+  }
+
+  Future<({int invited, int rewarded, int points})> referralStats() async {
+    try {
+      final client = Supabase.instance.client;
+      final uid = client.auth.currentUser?.id;
+      if (uid == null) return (invited: 0, rewarded: 0, points: 0);
+      final rows = await client
+          .from('referrals')
+          .select()
+          .eq('referrer_id', uid);
+      final list = (rows as List).whereType<Map>().toList();
+      final rewarded = list.where((r) => r['status'] == 'rewarded').length;
+      return (
+        invited: list.length,
+        rewarded: rewarded,
+        points: rewarded * ReferralRules.referrerPoints,
+      );
+    } catch (_) {
+      return (invited: 0, rewarded: 0, points: 0);
+    }
+  }
+
+  /// After sync, if this customer was invited and her first order is
+  /// payment-confirmed, ask the server to reward her referrer once.
+  Future<void> rewardReferralIfEligible() async {
+    final confirmed = orders.where(PointsRules.isConfirmed).toList();
+    if (confirmed.isEmpty) return;
+    final first = confirmed.last;
+    final remoteId = first['remoteId'];
+    if (remoteId == null || first['referralRewardChecked'] == true) return;
+    try {
+      await Supabase.instance.client.rpc(
+        'reward_referral_for_order',
+        params: {'p_order_id': remoteId},
+      );
+      first['referralRewardChecked'] = true;
+      await save();
+    } catch (_) {}
+  }
+
   Future<Map<String, dynamic>> placeOrder(
     String? noticePath, [
     Map<String, dynamic>? ocr,
@@ -2002,6 +2171,8 @@ class Store extends ChangeNotifier {
         coupon = null;
       }
     }
+    // Minimum-spend / already-used coupons never reach an order.
+    enforceCouponForCart();
     final order = <String, dynamic>{
       'no': 1043 + orders.length,
       'items': cart
@@ -2029,6 +2200,7 @@ class Store extends ChangeNotifier {
     order['coupon'] = usedCoupon;
     cart = [];
     coupon = null;
+    await _consumeCoupon(usedCoupon);
     order['ocr'] = ocr;
     order['syncPending'] = true;
     await save();
@@ -2510,6 +2682,7 @@ class _AuthPageState extends State<AuthPage> {
   final nameC = TextEditingController(),
       emailC = TextEditingController(),
       phoneC = TextEditingController(),
+      referralC = TextEditingController(),
       passC = TextEditingController();
   final form = GlobalKey<FormState>();
 
@@ -2580,6 +2753,11 @@ class _AuthPageState extends State<AuthPage> {
             if (dob != null) 'date_of_birth': _dobIso(dob!),
           },
         );
+        if (referralC.text.trim().isNotEmpty) {
+          store.pendingReferralCode = ReferralRules.normalizeCode(
+            referralC.text,
+          );
+        }
         store
           ..name = _normalizeName(nameC.text)
           ..email = email
@@ -2618,6 +2796,10 @@ class _AuthPageState extends State<AuthPage> {
         await _syncProfile(fetch: true);
       }
       store.loggedIn = true;
+      await store.ensureReferralCode();
+      if (store.pendingReferralCode.isNotEmpty) {
+        await store.claimReferral(store.pendingReferralCode);
+      }
       await store.grantWelcomePointsOnce();
       await store.save();
       if (!mounted) return;
@@ -2950,6 +3132,21 @@ class _AuthPageState extends State<AuthPage> {
                                       ),
                                     ),
                                   ),
+                                ),
+                                const SizedBox(height: 14),
+                              ],
+                              if (register) ...[
+                                _field(
+                                  referralC,
+                                  'كود دعوة صديقة (اختياري)',
+                                  Icons.card_giftcard_outlined,
+                                  hint: 'مثال: GMR-7K2P9Q',
+                                  v: (s) =>
+                                      (s == null ||
+                                          s.trim().isEmpty ||
+                                          ReferralRules.isValidCode(s))
+                                      ? null
+                                      : 'كود الدعوة ما صحيح',
                                 ),
                                 const SizedBox(height: 14),
                               ],
@@ -3325,7 +3522,7 @@ class CategoryPage extends StatelessWidget {
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
                       child: Text(
-                        'قطع حقيقية من قسم $category تتغير كل يوم، اضغطي ونجيبها ليك بسعرها الحالي',
+                        'قطع حقيقية من قسم $category تتغير كل يوم، اضغطي ونجيبها ليك بسعر البيع الحالي بعد خصم شي إن، والسعر الأصلي مشطوب جنبه',
                         style: const TextStyle(color: muted, height: 1.6),
                       ),
                     ),
@@ -3374,7 +3571,7 @@ class CategoryPage extends StatelessWidget {
                                   ),
                                 ),
                                 Text(
-                                  '${it.$3} · ${fmt(curatedProduct(it).priceSar)} ريال',
+                                  '${it.$3} · اضغطي للسعر الحالي بعد الخصم',
                                   style: const TextStyle(
                                     color: Color(0xFFFFE9D6),
                                     fontSize: 12,
@@ -3531,7 +3728,7 @@ Product curatedProduct((String, String, String) it) {
   return Product(
     'shein-${it.$1}',
     it.$2,
-    'قطعة شي إن مختارة، اختاري المقاس واللون المناسب',
+    'قطعة شي إن مختارة. السعر الظاهر تقريبي لحد ما نجيب سعر البيع الحالي بعد الخصم من شي إن ونأكده ليك قبل الدفع',
     curatedAsset(it),
     base.priceSar,
     oldPriceSar: base.oldPriceSar,
@@ -3871,6 +4068,12 @@ class _HomePageState extends State<HomePage> {
         context,
         MaterialPageRoute(builder: (_) => ProductPage(product: product)),
       );
+      if (d['staleCache'] == true) {
+        snack(
+          context,
+          'شي إن أخّر الجلب، دي آخر بيانات عندنا للقطعة وبنأكد السعر قبل الطلب',
+        );
+      }
     } catch (_) {
       if (mounted && fallback != null) {
         Navigator.push(
@@ -3896,7 +4099,7 @@ class _HomePageState extends State<HomePage> {
       children: [
         sectionTitle(
           'مختارات شي إن لليوم',
-          sub: 'قطع حقيقية محتشمة، اضغطي ونجيبها ليك بسعرها الحالي',
+          sub: 'قطع حقيقية محتشمة، اضغطي ونجيبها ليك بسعر البيع الحالي بعد الخصم',
         ),
         SizedBox(
           height: 150,
@@ -3939,7 +4142,7 @@ class _HomePageState extends State<HomePage> {
                         ),
                       ),
                       Text(
-                        '${it.$3} · ${fmt(curatedProduct(it).priceSar)} ريال',
+                        '${it.$3} · السعر الحالي بعد الخصم عند الضغط',
                         style: const TextStyle(
                           color: Color(0xFFFFE9D6),
                           fontSize: 12,
@@ -5498,6 +5701,12 @@ class _CartPageState extends State<CartPage> {
                               onTap: () {
                                 final q = store.cart[i]['qty'] as int;
                                 if (q > 1) store.cart[i]['qty'] = q - 1;
+                                if (store.enforceCouponForCart()) {
+                                  snack(
+                                    context,
+                                    'انسحب الكوبون لأن سلتك نزلت عن شرطه',
+                                  );
+                                }
                                 store.save();
                               },
                               child: const Icon(
@@ -5538,6 +5747,12 @@ class _CartPageState extends State<CartPage> {
                           ),
                           onPressed: () {
                             store.cart.removeAt(i);
+                            if (store.enforceCouponForCart()) {
+                              snack(
+                                context,
+                                'انسحب الكوبون لأن سلتك نزلت عن شرطه',
+                              );
+                            }
                             store.save();
                           },
                         ),
@@ -5573,9 +5788,7 @@ class _CartPageState extends State<CartPage> {
                             snack(
                               context,
                               c == 'FREE300'
-                                  ? (store.cartSar >= 300
-                                        ? 'طُبّق الشحن المجاني'
-                                        : 'الشحن المجاني لطلب فوق 300 ريال')
+                                  ? 'طُبّق الشحن المجاني'
                                   : 'طُبّق خصم الكوبون على قطعتك',
                             );
                           } else {
@@ -5590,6 +5803,27 @@ class _CartPageState extends State<CartPage> {
                   _row('قيمة القطع', '${fmt(store.cartSar)} ريالاً'),
                   _row('الشحن والتوصيل', '${fmt(store.shipSar)} ريالاً'),
                   _row('رسوم الخدمة', '${fmt(store.serviceSar)} ريالاً'),
+                  if (store.coupon != null)
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'الكوبون المطبق: ${store.coupon}',
+                            style: const TextStyle(
+                              color: terracotta,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () {
+                            store.coupon = null;
+                            store.save();
+                          },
+                          child: const Text('إزالة'),
+                        ),
+                      ],
+                    ),
                   if (store.discountSar > 0)
                     _row(
                       'خصم الكوبون',
@@ -6180,9 +6414,7 @@ class OrderDetailPage extends StatelessWidget {
   const OrderDetailPage({super.key, required this.order});
   @override
   Widget build(BuildContext context) {
-    final items = ((order['itemsData'] as List?) ?? const [])
-        .whereType<Map>()
-        .toList();
+    final items = parseOrderItems(order);
     return Scaffold(
       appBar: AppBar(
         title: Text('طلب رقم ${order['no']}', style: head(24, plum)),
@@ -6205,7 +6437,10 @@ class OrderDetailPage extends StatelessWidget {
           ),
           const SizedBox(height: 18),
           if (items.isEmpty)
-            Text('${order['items']}', style: const TextStyle(height: 1.7)),
+            const Text(
+              'تفاصيل القطع بتظهر هنا بعد تأكيد الطلب',
+              style: TextStyle(color: muted, height: 1.7),
+            ),
           for (final it in items) ...[
             Card(
               elevation: 0,
@@ -6236,7 +6471,16 @@ class OrderDetailPage extends StatelessWidget {
                               borderRadius: BorderRadius.circular(18),
                               child: all[i].startsWith('http')
                                   ? Image.network(all[i], fit: BoxFit.cover)
-                                  : Image.asset(all[i], fit: BoxFit.cover),
+                                  : all[i].startsWith('assets/')
+                                  ? Image.asset(all[i], fit: BoxFit.cover)
+                                  : Container(
+                                      color: soft,
+                                      child: const Icon(
+                                        Icons.shopping_bag_outlined,
+                                        color: muted,
+                                        size: 44,
+                                      ),
+                                    ),
                             ),
                           ),
                         );
@@ -6358,182 +6602,210 @@ class _OrdersPageState extends State<OrdersPage> {
                       Card(
                         elevation: 0,
                         color: Colors.white,
+                        margin: const EdgeInsets.only(bottom: 14),
                         shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(20),
+                          borderRadius: BorderRadius.circular(22),
                           side: const BorderSide(color: line),
                         ),
-                        child: ListTile(
-                          onTap: () => Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => OrderDetailPage(order: o),
-                            ),
-                          ),
-                          title: Text(
-                            'طلب رقم ${o['no']}',
-                            style: const TextStyle(fontWeight: FontWeight.w700),
-                          ),
-                          subtitle: Text(
-                            '${o['items']}\n${fmt(o['totalSdg'] as num)} جنيه',
-                          ),
-                          isThreeLine: true,
-                          trailing: Text(
-                            o['status'],
-                            style: const TextStyle(
-                              color: gold,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ),
-                      if (o['paymentStatus'] == 'approved') ...[
-                        const SizedBox(height: 10),
-                        Container(
-                          padding: const EdgeInsets.all(14),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFE3F2E8),
-                            borderRadius: BorderRadius.circular(16),
-                          ),
-                          child: const Row(
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              Icon(
-                                Icons.verified_rounded,
-                                color: Color(0xFF1E7B45),
-                              ),
-                              SizedBox(width: 10),
-                              Expanded(
-                                child: Text(
-                                  'تم تأكيد دفعك، طلبك بدأ التجهيز',
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.w800,
-                                    color: Color(0xFF1E7B45),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      'طلب رقم ${o['no']}',
+                                      style: head(19, plum),
+                                    ),
                                   ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                      if (o['paymentStatus'] == 'rejected') ...[
-                        const SizedBox(height: 10),
-                        Container(
-                          padding: const EdgeInsets.all(14),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFFBE7E7),
-                            borderRadius: BorderRadius.circular(16),
-                          ),
-                          child: const Row(
-                            children: [
-                              Icon(
-                                Icons.error_outline_rounded,
-                                color: Color(0xFFB3261E),
-                              ),
-                              SizedBox(width: 10),
-                              Expanded(
-                                child: Text(
-                                  'لم يتم تأكيد الدفع، تواصلي مع الدعم الفني',
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.w800,
-                                    color: Color(0xFFB3261E),
+                                  Text(
+                                    '${o['status']}',
+                                    style: const TextStyle(
+                                      color: gold,
+                                      fontWeight: FontWeight.w800,
+                                    ),
                                   ),
-                                ),
+                                ],
                               ),
-                            ],
-                          ),
-                        ),
-                      ],
-                      const SizedBox(height: 14),
-                      for (var i = 0; i < stages.length; i++)
-                        RiseIn(
-                          index: i,
-                          child: IntrinsicHeight(
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Column(
-                                  children: [
-                                    AnimatedContainer(
-                                      duration: Duration(
-                                        milliseconds: 500 + i * 220,
+                              const SizedBox(height: 12),
+                              for (final it in parseOrderItems(o))
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 10),
+                                  child: Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      ClipRRect(
+                                        borderRadius: BorderRadius.circular(
+                                          12,
+                                        ),
+                                        child: SizedBox(
+                                          width: 62,
+                                          height: 76,
+                                          child:
+                                              '${it['image'] ?? ''}'
+                                                  .startsWith('http')
+                                              ? Image.network(
+                                                  '${it['image']}',
+                                                  fit: BoxFit.cover,
+                                                  errorBuilder: (_, _, _) =>
+                                                      Container(color: soft),
+                                                )
+                                              : '${it['image'] ?? ''}'
+                                                    .startsWith('assets/')
+                                              ? Image.asset(
+                                                  '${it['image']}',
+                                                  fit: BoxFit.cover,
+                                                )
+                                              : Container(
+                                                  color: soft,
+                                                  child: const Icon(
+                                                    Icons
+                                                        .shopping_bag_outlined,
+                                                    color: muted,
+                                                  ),
+                                                ),
+                                        ),
                                       ),
-                                      curve: Curves.easeOutCubic,
-                                      width: 38,
-                                      height: 38,
-                                      alignment: Alignment.center,
-                                      decoration: BoxDecoration(
-                                        gradient: i < (o['stage'] as int)
-                                            ? goldGradient
-                                            : null,
-                                        color: i < (o['stage'] as int)
-                                            ? null
-                                            : soft,
-                                        shape: BoxShape.circle,
-                                      ),
-                                      child: i < (o['stage'] as int)
-                                          ? const Icon(
-                                              Icons.check_rounded,
-                                              color: Colors.white,
-                                              size: 20,
-                                            )
-                                          : Text(
-                                              '${i + 1}',
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              '${it['name'] ?? ''}',
                                               style: const TextStyle(
-                                                color: plum,
                                                 fontWeight: FontWeight.w800,
+                                                height: 1.4,
                                               ),
                                             ),
-                                    ),
-                                    if (i < stages.length - 1)
-                                      Expanded(
-                                        child: Container(
-                                          width: 3,
-                                          margin: const EdgeInsets.symmetric(
-                                            vertical: 4,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: i < (o['stage'] as int) - 1
-                                                ? gold
-                                                : line,
-                                            borderRadius: BorderRadius.circular(
-                                              99,
+                                            const SizedBox(height: 4),
+                                            Text(
+                                              [
+                                                if ('${it['size'] ?? ''}'
+                                                    .trim()
+                                                    .isNotEmpty)
+                                                  'المقاس ${it['size']}',
+                                                if ('${it['color'] ?? ''}'
+                                                    .trim()
+                                                    .isNotEmpty)
+                                                  'اللون ${it['color']}',
+                                                'العدد ${it['qty'] ?? 1}',
+                                                if (((it['priceSar'] as num?) ??
+                                                        0) >
+                                                    0)
+                                                  '${fmt((it['priceSar'] as num))} ريالاً',
+                                              ].join(' · '),
+                                              style: const TextStyle(
+                                                color: muted,
+                                                height: 1.5,
+                                              ),
                                             ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              const Divider(height: 24),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      'المجموع ${fmt((o['totalSdg'] as num?) ?? 0)} جنيه',
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w800,
+                                        color: plum,
+                                      ),
+                                    ),
+                                  ),
+                                  FilledButton.icon(
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: plum,
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(
+                                          14,
+                                        ),
+                                      ),
+                                    ),
+                                    icon: const Icon(
+                                      Icons.local_shipping_outlined,
+                                      size: 19,
+                                    ),
+                                    label: const Text('تتبع الطلب'),
+                                    onPressed: () => Navigator.push(
+                                      context,
+                                      MaterialPageRoute(
+                                        builder: (_) =>
+                                            OrderDetailPage(order: o),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              if (o['paymentStatus'] == 'approved') ...[
+                                const SizedBox(height: 10),
+                                Container(
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFE3F2E8),
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
+                                  child: const Row(
+                                    children: [
+                                      Icon(
+                                        Icons.verified_rounded,
+                                        color: Color(0xFF1E7B45),
+                                      ),
+                                      SizedBox(width: 10),
+                                      Expanded(
+                                        child: Text(
+                                          'تم تأكيد دفعك، طلبك بدأ التجهيز',
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.w800,
+                                            color: Color(0xFF1E7B45),
                                           ),
                                         ),
                                       ),
-                                  ],
-                                ),
-                                const SizedBox(width: 14),
-                                Expanded(
-                                  child: Padding(
-                                    padding: const EdgeInsets.only(bottom: 20),
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          stages[i].$1,
-                                          style: TextStyle(
-                                            fontWeight: FontWeight.w800,
-                                            fontSize: 16,
-                                            color: i < (o['stage'] as int)
-                                                ? ink
-                                                : muted,
-                                          ),
-                                        ),
-                                        Text(
-                                          stages[i].$2,
-                                          style: const TextStyle(color: muted),
-                                        ),
-                                        ..._historyFor(o, i),
-                                      ],
-                                    ),
+                                    ],
                                   ),
                                 ),
                               ],
-                            ),
+                              if (o['paymentStatus'] == 'rejected') ...[
+                                const SizedBox(height: 10),
+                                Container(
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFFBE7E7),
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
+                                  child: const Row(
+                                    children: [
+                                      Icon(
+                                        Icons.error_outline_rounded,
+                                        color: Color(0xFFB3261E),
+                                      ),
+                                      SizedBox(width: 10),
+                                      Expanded(
+                                        child: Text(
+                                          'لم يتم تأكيد الدفع، تواصلي مع الدعم الفني',
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.w800,
+                                            color: Color(0xFFB3261E),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ],
                           ),
                         ),
-                      const SizedBox(height: 20),
+                      ),
                     ],
                     OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
@@ -6793,6 +7065,18 @@ class AccountPage extends StatelessWidget {
                       () => Navigator.push(
                         context,
                         MaterialPageRoute(builder: (_) => const CouponsPage()),
+                      ),
+                    ),
+                    _tile(
+                      context,
+                      Icons.card_giftcard_outlined,
+                      'دعوة صديقاتك',
+                      'كودك الخاص: صديقتك تاخد خصم 10% وإنتي 100 نقطة بعد أول طلب مؤكد ليها',
+                      () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => const ReferralPage(),
+                        ),
                       ),
                     ),
                     _tile(
@@ -8279,6 +8563,209 @@ class PointsPage extends StatelessWidget {
   }
 }
 
+
+class ReferralPage extends StatefulWidget {
+  const ReferralPage({super.key});
+  @override
+  State<ReferralPage> createState() => _ReferralPageState();
+}
+
+class _ReferralPageState extends State<ReferralPage> {
+  final codeC = TextEditingController();
+  String code = '';
+  ({int invited, int rewarded, int points}) stats = (
+    invited: 0,
+    rewarded: 0,
+    points: 0,
+  );
+  bool loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final c = await store.ensureReferralCode();
+    final st = await store.referralStats();
+    if (mounted) {
+      setState(() {
+        code = c;
+        stats = st;
+        loading = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text('دعوة صديقاتك', style: head(25, plum))),
+      body: ListView(
+        padding: const EdgeInsets.all(20),
+        children: [
+          Container(
+            padding: const EdgeInsets.all(22),
+            decoration: BoxDecoration(
+              gradient: plumGradient,
+              borderRadius: BorderRadius.circular(26),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Icon(
+                  Icons.card_giftcard_rounded,
+                  color: Color(0xFFE3B86B),
+                  size: 38,
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  'ادعي صديقتك لقُمرية',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 22,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'صديقتك بتاخد كوبون خصم 10% أول ما تسجل بكودك، وإنتي بتاخدي 100 نقطة بعد أول طلب مؤكد ومدفوع ليها. نقاطك بتتحسب في عضويتك وتقدري تستبدليها بكوبون.',
+                  style: TextStyle(color: Color(0xFFF3D9E4), height: 1.7),
+                ),
+                const SizedBox(height: 18),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 14,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0x33FFFFFF),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: const Color(0x66E3B86B)),
+                  ),
+                  child: Text(
+                    loading
+                        ? 'بنجهز كودك...'
+                        : code.isEmpty
+                        ? 'كودك بيظهر بعد تسجيل الدخول'
+                        : code,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 22,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 2,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: gold,
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size.fromHeight(52),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                  ),
+                  icon: const Icon(Icons.copy_rounded),
+                  label: const Text('انسخي رسالة الدعوة'),
+                  onPressed: code.isEmpty
+                      ? null
+                      : () async {
+                          await Clipboard.setData(
+                            ClipboardData(
+                              text: ReferralRules.shareText(code),
+                            ),
+                          );
+                          if (context.mounted) {
+                            snack(
+                              context,
+                              'اتنسخت رسالة الدعوة، الصقيها لصديقتك في أي مكان',
+                            );
+                          }
+                        },
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 18),
+          Row(
+            children: [
+              Expanded(child: _statCard('${stats.invited}', 'صديقة سجلت')),
+              const SizedBox(width: 12),
+              Expanded(child: _statCard('${stats.rewarded}', 'طلب مؤكد')),
+              const SizedBox(width: 12),
+              Expanded(child: _statCard('${stats.points}', 'نقطة دعوات')),
+            ],
+          ),
+          const SizedBox(height: 22),
+          Text('عندك كود دعوة من صديقة؟', style: head(20, plum)),
+          const SizedBox(height: 8),
+          const Text(
+            'اكتبيه هنا قبل أول طلب ليك، وحيوصلك كوبون خصم 10% في كوبوناتك. كل حساب بيستعمل كود دعوة واحد بس.',
+            style: TextStyle(color: muted, height: 1.6),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: codeC,
+                  textCapitalization: TextCapitalization.characters,
+                  decoration: const InputDecoration(
+                    hintText: 'GMR-XXXXXX',
+                    prefixIcon: Icon(
+                      Icons.card_giftcard_outlined,
+                      color: plum,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              FilledButton(
+                style: FilledButton.styleFrom(backgroundColor: terracotta),
+                onPressed: () async {
+                  final msg = await store.claimReferral(codeC.text);
+                  if (context.mounted && msg != null) snack(context, msg);
+                  _load();
+                },
+                child: const Text('تفعيل'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _statCard(String v, String l) => Card(
+    elevation: 0,
+    color: Colors.white,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(18),
+      side: const BorderSide(color: line),
+    ),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(vertical: 16),
+      child: Column(
+        children: [
+          Text(
+            v,
+            style: const TextStyle(
+              fontSize: 24,
+              fontWeight: FontWeight.w800,
+              color: plum,
+            ),
+          ),
+          Text(l, style: const TextStyle(color: muted, fontSize: 12.5)),
+        ],
+      ),
+    ),
+  );
+}
+
 class CouponsPage extends StatefulWidget {
   const CouponsPage({super.key});
   @override
@@ -8318,6 +8805,7 @@ class _CouponsPageState extends State<CouponsPage> {
       'عيد الميلاد',
       'النقاط',
       'عجلة ومفاجآت',
+      'الدعوات',
       'الشحن',
       'عروض قُمرية',
     ];
