@@ -387,95 +387,6 @@ final catalogue = <Product>[
     '',
   ),
   _p(
-    's4',
-    'حذاء باليه وردي',
-    'accessories-4.jpg',
-    58,
-    84,
-    'أحذية',
-    4.6,
-    264,
-    'جديد',
-  ),
-  _p(
-    's5',
-    'حذاء كعب عريض بيج',
-    'accessories-5.jpg',
-    79,
-    115,
-    'أحذية',
-    4.7,
-    341,
-    '',
-  ),
-  _p(
-    's6',
-    'سنيكرز أبيض مريح',
-    'accessories-6.jpg',
-    88,
-    129,
-    'أحذية',
-    4.8,
-    512,
-    'الأكثر طلباً',
-  ),
-  _p('b4', 'شنطة كروس صغيرة', 'accessories-7.jpg', 64, 92, 'شنط', 4.7, 298, ''),
-  _p(
-    'b5',
-    'شنطة كتف جلدية',
-    'accessories-8.jpg',
-    98,
-    142,
-    'شنط',
-    4.8,
-    433,
-    'جديد',
-  ),
-  _p(
-    'b6',
-    'كلاتش ذهبي للسهرة',
-    'accessories-9.jpg',
-    71,
-    104,
-    'شنط',
-    4.6,
-    187,
-    '',
-  ),
-  _p(
-    'j4',
-    'طقم مجوهرات لؤلؤ',
-    'accessories-1.jpg',
-    39,
-    59,
-    'إكسسوارات',
-    4.7,
-    356,
-    '',
-  ),
-  _p(
-    'j5',
-    'سوار ذهبي أنيق',
-    'accessories-2.jpg',
-    34,
-    52,
-    'إكسسوارات',
-    4.6,
-    221,
-    'جديد',
-  ),
-  _p(
-    'j6',
-    'أقراط كريستال',
-    'accessories-3.jpg',
-    27,
-    44,
-    'إكسسوارات',
-    4.8,
-    489,
-    'الأكثر طلباً',
-  ),
-  _p(
     'k1',
     'فستان بناتي وردي',
     'kids-1.jpg',
@@ -3363,7 +3274,7 @@ class CategoryPage extends StatelessWidget {
   final String title;
   final List<Product> products;
   final String category;
-  final Future<void> Function(String id)? onFetch;
+  final Future<void> Function(String id, [Product? fallback])? onFetch;
   const CategoryPage({
     super.key,
     required this.title,
@@ -3416,7 +3327,7 @@ class CategoryPage extends StatelessWidget {
                       itemBuilder: (_, i) {
                         final it = curated[i];
                         return Pressable(
-                          onTap: onFetch == null ? null : () => onFetch!(it.$1),
+                          onTap: onFetch == null ? null : () => onFetch!(it.$1, curatedProduct(it)),
                           child: Container(
                             padding: const EdgeInsets.all(16),
                             decoration: BoxDecoration(
@@ -3426,12 +3337,17 @@ class CategoryPage extends StatelessWidget {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                const Icon(
-                                  Icons.checkroom_rounded,
-                                  color: Color(0xFFFFE9D6),
-                                  size: 28,
+                                Expanded(
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(16),
+                                    child: Image.asset(
+                                      curatedAsset(it),
+                                      width: double.infinity,
+                                      fit: BoxFit.cover,
+                                    ),
+                                  ),
                                 ),
-                                const Spacer(),
+                                const SizedBox(height: 10),
                                 Text(
                                   it.$2,
                                   style: const TextStyle(
@@ -3441,7 +3357,7 @@ class CategoryPage extends StatelessWidget {
                                   ),
                                 ),
                                 Text(
-                                  '${it.$3} · اضغطي للسعر الحالي',
+                                  '${it.$3} · ${fmt(curatedProduct(it).priceSar)} ريال',
                                   style: const TextStyle(
                                     color: Color(0xFFFFE9D6),
                                     fontSize: 12,
@@ -3571,6 +3487,41 @@ List<(String, String, String)> curatedForToday(
   final pool = curatedSheinPool.where((e) => e.$3 == category).toList()
     ..shuffle(math.Random(seed + category.hashCode));
   return pool.take(take).toList();
+}
+
+/// Bundled image that actually matches the category (audited):
+/// shoes = accessories 1/2/7, bags = 3/4/8, jewellery/hair = 5/6/9.
+String curatedAsset((String, String, String) it) {
+  final n = int.tryParse(it.$1) ?? 0;
+  const byCat = {
+    'عبايات': ['abayas-1.jpg','abayas-2.jpg','abayas-3.jpg','abayas-4.jpg','abayas-5.jpg','abayas-6.jpg','abayas-7.jpg','abayas-8.jpg','abayas-9.jpg'],
+    'فساتين': ['dresses-1.jpg','dresses-2.jpg','dresses-3.jpg','dresses-4.jpg','dresses-5.jpg','dresses-6.jpg','dresses-7.jpg','dresses-8.jpg','dresses-9.jpg'],
+    'أطفال': ['kids-1.jpg','kids-2.jpg','kids-3.jpg','kids-4.jpg','kids-5.jpg','kids-6.jpg','kids-7.jpg','kids-8.jpg','kids-9.jpg'],
+    'أحذية': ['accessories-1.jpg','accessories-2.jpg','accessories-7.jpg'],
+    'شنط': ['accessories-3.jpg','accessories-4.jpg','accessories-8.jpg'],
+    'إكسسوارات': ['accessories-5.jpg','accessories-6.jpg','accessories-9.jpg'],
+  };
+  final list = byCat[it.$3] ?? byCat['فساتين']!;
+  return 'assets/images/catalog/${list[n % list.length]}';
+}
+
+/// Bundled fallback product for a curated item: exact SHEIN id preserved,
+/// matched image and a category price, so a tap always opens the product
+/// even if live fetch fails.
+Product curatedProduct((String, String, String) it) {
+  final same = catalogue.where((p) => p.category == it.$3).toList();
+  final base = same.isEmpty ? catalogue.first : same[(int.tryParse(it.$1) ?? 0) % same.length];
+  return Product(
+    'shein-${it.$1}',
+    it.$2,
+    'قطعة شي إن مختارة، اختاري المقاس واللون المناسب',
+    curatedAsset(it),
+    base.priceSar,
+    oldPriceSar: base.oldPriceSar,
+    category: it.$3,
+    sizes: base.sizes,
+    colors: base.colors,
+  );
 }
 
 class _HomePageState extends State<HomePage> {
@@ -3860,7 +3811,7 @@ class _HomePageState extends State<HomePage> {
     await fetchInput(t);
   }
 
-  Future<void> fetchInput(String t) async {
+  Future<void> fetchInput(String t, [Product? fallback]) async {
     setState(() => busy = true);
     try {
       // WebView only: the Edge function returned wrong/recommended
@@ -3904,7 +3855,12 @@ class _HomePageState extends State<HomePage> {
         MaterialPageRoute(builder: (_) => ProductPage(product: product)),
       );
     } catch (_) {
-      if (mounted) {
+      if (mounted && fallback != null) {
+        Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => ProductPage(product: fallback)),
+        );
+      } else if (mounted) {
         snack(
           context,
           'ما قدرنا نجيب القطعة، تأكدي من الرابط أو Item ID وحاولي مرة أخرى',
@@ -3935,7 +3891,7 @@ class _HomePageState extends State<HomePage> {
             itemBuilder: (_, i) {
               final it = today[i];
               return Pressable(
-                onTap: busy ? null : () => fetchInput(it.$1),
+                onTap: busy ? null : () => fetchInput(it.$1, curatedProduct(it)),
                 child: Container(
                   width: 150,
                   padding: const EdgeInsets.all(16),
@@ -3946,12 +3902,17 @@ class _HomePageState extends State<HomePage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Icon(
-                        Icons.checkroom_rounded,
-                        color: Color(0xFFFFE9D6),
-                        size: 30,
+                      Expanded(
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(16),
+                          child: Image.asset(
+                            curatedAsset(it),
+                            width: double.infinity,
+                            fit: BoxFit.cover,
+                          ),
+                        ),
                       ),
-                      const Spacer(),
+                      const SizedBox(height: 10),
                       Text(
                         it.$2,
                         style: const TextStyle(
@@ -3961,7 +3922,7 @@ class _HomePageState extends State<HomePage> {
                         ),
                       ),
                       Text(
-                        '${it.$3} · اضغطي للسعر الحالي',
+                        '${it.$3} · ${fmt(curatedProduct(it).priceSar)} ريال',
                         style: const TextStyle(
                           color: Color(0xFFFFE9D6),
                           fontSize: 12,
