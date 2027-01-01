@@ -185,15 +185,25 @@ const _extractJs = r'''
     const n = parseFloat(String(v).replace(/,/g, ''));
     return isFinite(n) && n > 0 ? n : 0;
   };
-  let sale = 0, retail = 0;
+  let sale = 0, retail = 0, priceSource = '';
+  const gidEarly = ((location.href.match(/product-p-(\d+)/) ||
+    location.href.match(/-p-(\d{6,})(?:-cat-|\.html)/) || [])[1] || '');
   const scanPrices = (node, depth) => {
     if (!node || depth > 9) return;
+    if (typeof node === 'string') {
+      if (node.length > 200 && /salePrice|retailPrice/.test(node)) {
+        try { scanPrices(JSON.parse(node), depth + 1); } catch (_) {}
+      }
+      return;
+    }
     if (Array.isArray(node)) { node.forEach((n) => scanPrices(n, depth + 1)); return; }
     if (typeof node === 'object') {
       const nid = String(node.goods_id || node.goodsId || '');
       if (nid && gidEarly && nid !== gidEarly) return;
       if (!sale) sale = amt(node.salePrice) || amt(node.sale_price) ||
-        amt(node.discountPrice) || amt(node.currentPrice);
+        amt(node.flashSalePrice) || amt(node.promotionPrice) ||
+        amt(node.discountPrice) || amt(node.discount_price) ||
+        amt(node.finalPrice) || amt(node.currentPrice);
       if (!retail) retail = amt(node.retailPrice) || amt(node.retail_price) ||
         amt(node.originalPrice) || amt(node.marketPrice);
       Object.values(node).forEach((v) => {
@@ -201,45 +211,82 @@ const _extractJs = r'''
       });
     }
   };
-  const gidEarly = ((location.href.match(/product-p-(\d+)/) ||
-    location.href.match(/-p-(\d{6,})(?:-cat-|\.html)/) || [])[1] || '');
   try { scanPrices(window.gbProductDetail, 0); } catch (_) {}
   try { scanPrices(window.productIntroData, 0); } catch (_) {}
-  if (!sale) sale = amt(pick(/"salePrice"\s*:\s*\{[^}]*"amount"\s*:\s*"?([\d.]+)/)) ||
-    amt(pick(/"sale_price"\s*:\s*\{[^}]*"amount"\s*:\s*"?([\d.]+)/));
-  if (!retail) retail = amt(pick(/"retailPrice"\s*:\s*\{[^}]*"amount"\s*:\s*"?([\d.]+)/)) ||
-    amt(pick(/"retail_price"\s*:\s*\{[^}]*"amount"\s*:\s*"?([\d.]+)/));
-  let price = sale || amt(ld.offers &&
-    (ld.offers.price || (Array.isArray(ld.offers) && ld.offers[0] && ld.offers[0].price)));
-  if (!price) {
-    // Visible price: skip struck-through / old-price elements.
-    const sels = '[class*="price"],[class*="Price"],[data-price]';
-    for (const e of document.querySelectorAll(sels)) {
-      const r = e.getBoundingClientRect();
-      if (r.top > 1600) continue;
-      const cls = String(e.className || '');
-      const deco = getComputedStyle(e).textDecorationLine || '';
-      if (/old|origin|retail|before|del|strike/i.test(cls) ||
-          deco.includes('line-through')) {
-        if (!retail) {
-          const m0 = (e.textContent || '').replace(/,/g, '')
-            .match(/(\d+(?:\.\d{1,2})?)/);
-          if (m0) retail = amt(m0[1]);
-        }
-        continue;
-      }
-      const m = (e.textContent || '').replace(/,/g, '')
-        .match(/(\d+(?:\.\d{1,2})?)/);
-      if (m && parseFloat(m[1]) > 0) { price = parseFloat(m[1]); break; }
+  if (sale) priceSource = 'structured-salePrice';
+  // HTML fallback restricted to the segment around THIS goods_id, so a
+  // recommended product's price can never be picked.
+  const segAround = () => {
+    if (!gidEarly) return html;
+    const idx = html.indexOf(gidEarly);
+    if (idx < 0) return html;
+    return html.slice(Math.max(0, idx - 30000), idx + 60000);
+  };
+  const seg = segAround();
+  const pickSeg = (re) => { const m = seg.match(re); return m ? m[1] : ''; };
+  if (!sale) sale = amt(pickSeg(/"salePrice"\s*:\s*\{[^}]*"amount"\s*:\s*"?([\d.]+)/)) ||
+    amt(pickSeg(/"sale_price"\s*:\s*\{[^}]*"amount"\s*:\s*"?([\d.]+)/)) ||
+    amt(pickSeg(/"(?:salePrice|sale_price|flashSalePrice|promotionPrice)"\s*:\s*"?([\d.]+)/));
+  if (!retail) retail = amt(pickSeg(/"retailPrice"\s*:\s*\{[^}]*"amount"\s*:\s*"?([\d.]+)/)) ||
+    amt(pickSeg(/"retail_price"\s*:\s*\{[^}]*"amount"\s*:\s*"?([\d.]+)/)) ||
+    amt(pickSeg(/"(?:retailPrice|retail_price|originalPrice)"\s*:\s*"?([\d.]+)/));
+  if (sale && !priceSource) priceSource = 'html-salePrice';
+  // Visible DOM prices: SHEIN often renders ONE container whose text is
+  // "81.00 72.00" (retail first) — taking its first number gives the
+  // HIGH price. So collect every candidate, mark struck-through ones
+  // (self or parent), and compare: the current sale is the prominent
+  // non-struck price, the original is the struck price above it.
+  const domPrices = [];
+  document.querySelectorAll('[class*="price"],[class*="Price"],[data-price]').forEach((e) => {
+    const r = e.getBoundingClientRect();
+    if (r.top > 1600 || r.width === 0) return;
+    const cls = String(e.className || '');
+    if (/club|coupon|save|off|discount-label|installment|shipping/i.test(cls)) return;
+    let struck = /old|origin|retail|before|del|strike/i.test(cls);
+    let node = e;
+    for (let i = 0; i < 3 && node; i++) {
+      const deco = getComputedStyle(node).textDecorationLine || '';
+      if (deco.includes('line-through')) struck = true;
+      node = node.parentElement;
     }
+    const font = parseFloat(getComputedStyle(e).fontSize) || 0;
+    const nums = (e.textContent || '').replace(/,/g, '')
+      .match(/\d+(?:\.\d{1,2})?/g) || [];
+    nums.forEach((n) => {
+      const v = parseFloat(n);
+      if (v > 0) domPrices.push({v: v, struck: struck, font: font, top: r.top, cls: cls.slice(0, 60)});
+    });
+  });
+  const nonStruck = domPrices.filter((d) => !d.struck)
+    .sort((a, b) => (b.font - a.font) || (a.top - b.top));
+  const struckVals = domPrices.filter((d) => d.struck).map((d) => d.v);
+  const domRetail = struckVals.length ? Math.max.apply(null, struckVals) : 0;
+  // Prominent non-struck price that sits below a struck original is the
+  // real current sale price, even if structured salePrice == retail.
+  let domSale = 0;
+  for (const d of nonStruck) {
+    if (domRetail && d.v < domRetail) { domSale = d.v; break; }
+  }
+  if (!domSale && nonStruck.length && (!sale || nonStruck[0].v < sale)) {
+    domSale = nonStruck[0].v;
+  }
+  let price = sale;
+  if (domSale && (!price || domSale < price) &&
+      (domRetail > domSale || !retail || domSale < retail)) {
+    price = domSale;
+    priceSource = 'dom-sale';
+  }
+  if (!price) {
+    price = amt(ld.offers &&
+      (ld.offers.price || (Array.isArray(ld.offers) && ld.offers[0] && ld.offers[0].price)));
+    if (price) priceSource = 'jsonld';
   }
   if (!price) price = amt(meta('product:price:amount'));
-  if (!price) {
-    const m = (document.body ? document.body.innerText.slice(0, 6000) : '')
-      .replace(/,/g, '').match(/(?:SAR|ر\.س|ريال)\s*([\d]+(?:\.\d{1,2})?)|([\d]+(?:\.\d{1,2})?)\s*(?:SAR|ر\.س|ريال)/);
-    if (m) price = amt(m[1] || m[2]);
-  }
+  if (domRetail > price) retail = Math.max(retail, domRetail);
   if (retail && price && retail <= price) retail = 0;
+  const priceDebug = {sale: sale, retail: retail, domSale: domSale,
+    domRetail: domRetail, source: priceSource,
+    dom: domPrices.slice(0, 8)};
   const sizeSet = new Set();
   const sizeRe = /"attr_value_name"\s*:\s*"(XS|S|M|L|XL|2XL|3XL|4XL|5XL)"/g;
   let sm; while ((sm = sizeRe.exec(html)) !== null) sizeSet.add(sm[1]);
@@ -404,7 +451,7 @@ const _extractJs = r'''
     title: title, image: image, priceSar: price || 0, oldPriceSar: retail || 0,
     sizes: Array.from(sizeSet), colors: colorOptions.map((c) => c.name), colorOptions: colorOptions,
     goodsId: gid, url: url, canonical: canonical, challenge: challenge, images: imgSet.slice(0, 12),
-    candidates: cand.slice(0, 20)
+    candidates: cand.slice(0, 20), priceDebug: priceDebug
   });
 })()
 ''';
@@ -620,7 +667,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
     _extracting = false;
     if (_done || !mounted) return;
 
-    debugPrint('[gomriya-resolver] url=${d['url']} id=${d['goodsId']} expected=$_expectedId title=${d['title']}');
+    debugPrint('[gomriya-resolver] url=${d['url']} id=${d['goodsId']} expected=$_expectedId title=${d['title']} price=${d['priceSar']} old=${d['oldPriceSar']} debug=${d['priceDebug']}');
     final title = '${d['title'] ?? ''}'.trim();
     final image = '${d['image'] ?? ''}'.trim();
     final price = (d['priceSar'] as num?)?.toDouble() ?? 0;
