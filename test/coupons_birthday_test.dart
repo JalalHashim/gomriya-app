@@ -67,7 +67,7 @@ void main() {
       {...row, 'code': 'UNKNOWN9'},
     ];
     expect(CouponRules.dedupe(dup, now: DateTime(2027, 1, 1)).length, 4);
-    expect(CouponRules.usableCount(dup, now: DateTime(2027, 1, 1)), 2);
+    expect(CouponRules.usableCount(dup, now: DateTime(2027, 1, 1), tierIndex: 1), 2);
     expect(
       CouponRules.expiryLabel(row, now: DateTime(2027, 1, 1)),
       contains('10/1/2027'),
