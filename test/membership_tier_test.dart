@@ -4,7 +4,8 @@ void main() {
   test('241 points + 3 orders = silver everywhere', () {
     final st = Store()
       ..points = 241
-      ..orders = [{}, {}, {}];
+      ..lifetimePoints = 241
+      ..orders = [{'paymentStatus':'approved'},{'paymentStatus':'approved'},{'paymentStatus':'approved'}];
     final t = st.tier;
     expect(t.name, 'فضية');
     expect(st.tierName, t.name);
@@ -15,7 +16,7 @@ void main() {
     expect(t.ordersToNext, 5);
   });
   test('241 points, no orders = bronze', () {
-    final st = Store()..points = 241;
+    final st = Store()..points = 241..lifetimePoints = 241;
     expect(st.tier.name, 'برونزية');
     expect(st.tier.pointsToNext, 259);
   });

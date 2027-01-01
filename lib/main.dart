@@ -17,6 +17,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:geolocator/geolocator.dart';
 import 'bankak_ocr.dart';
+import 'points.dart';
 
 const plum = Color(0xFF5C2440);
 const terracotta = Color(0xFFB06242);
@@ -662,6 +663,7 @@ class Store extends ChangeNotifier {
   Map<String, String> sizes = {'عباية': 'M', 'فستان': 'L', 'حذاء': '39'};
   bool loggedIn = false;
   int points = 0;
+  int lifetimePoints = 0;
   List<Map<String, dynamic>> cart = [];
   List<Map<String, dynamic>> orders = [];
   List<String> favourites = [];
@@ -685,6 +687,7 @@ class Store extends ChangeNotifier {
     if (sz != null) sizes = (jsonDecode(sz) as Map).cast<String, String>();
     loggedIn = _p!.getBool('loggedIn') ?? false;
     points = _p!.getInt('points') ?? 0;
+    lifetimePoints = _p!.getInt('lifetimePoints') ?? points;
     cart = _decode(_p!.getString('cart'));
     orders = _decode(_p!.getString('orders'));
     favourites = _p!.getStringList('favourites') ?? [];
@@ -708,6 +711,7 @@ class Store extends ChangeNotifier {
     await _p!.setString('sizes', jsonEncode(sizes));
     await _p!.setBool('loggedIn', loggedIn);
     await _p!.setInt('points', points);
+    await _p!.setInt('lifetimePoints', lifetimePoints);
     await _p!.setString('cart', jsonEncode(cart));
     await _p!.setString('orders', jsonEncode(orders));
     await _p!.setStringList('favourites', favourites);
@@ -719,11 +723,12 @@ class Store extends ChangeNotifier {
   double get shipSar => cart.isEmpty || tierIndex >= 3 ? 0 : (coupon == 'FREE300' && cartSar >= 300 ? 0 : 24);
   double get serviceSar => cartSar * servicePct;
   static const couponPct = {
-    'GMR15': 15, 'BDAY20': 20, 'PTS10': 10,
+    'GMR15': 15, 'BDAY20': 20, PointsRules.redeemCode: PointsRules.redeemPercent,
     'WHEEL5': 5, 'WHEEL10': 10, 'WHEEL15': 15, 'WHEEL20': 20,
-    'TIER10': 10, 'TIER15': 15, 'TIER20': 20,
+    'TIER5': 5, 'TIER10': 10, 'TIER15': 15, 'TIER20': 20,
   };
-  double get discountSar => cartSar * (couponPct[coupon] ?? 0) / 100;
+  double get discountSar => PointsRules.couponDiscountSar(
+      coupon, cartSar, couponPct[coupon] ?? 0);
   double get totalSar => cartSar + shipSar + serviceSar - discountSar;
   int get totalSdg => (totalSar * rate).round();
 
@@ -746,33 +751,25 @@ class Store extends ChangeNotifier {
   // Membership: ONE calculation (store.tier) feeds header, card,
   // progress and benefits, so they can never contradict each other.
   // Tier is reached by points OR completed orders, whichever first.
-  static const tierNames = ['برونزية', 'فضية', 'ذهبية', 'قُمرية'];
-  static const tierPoints = [0, 500, 1500, 3000];
-  static const tierOrders = [0, 3, 8, 15];
-  /// Orders that count toward membership: all except rejected/cancelled.
-  int get qualifyingOrders => orders.where((o) {
-        final ps = '${o['paymentStatus'] ?? ''}';
-        final st = '${o['status'] ?? ''}';
-        return ps != 'rejected' && !st.contains('ملغي') && !st.contains('مرفوض');
-      }).length;
+  static const tierNames = PointsRules.tierNames;
+  static const tierPoints = PointsRules.tierPoints;
+  static const tierOrders = PointsRules.tierOrders;
+  /// Only payment-confirmed/completed orders count toward membership.
+  int get qualifyingOrders => orders.where(PointsRules.isConfirmed).length;
   MembershipTier get tier {
-    var idx = 0;
-    for (var i = 1; i < 4; i++) {
-      if (points >= tierPoints[i] || qualifyingOrders >= tierOrders[i]) {
-        idx = i;
-      }
-    }
+    final idx = PointsRules.tierIndex(
+        lifetimePoints: lifetimePoints, confirmedOrders: qualifyingOrders);
     final benefit = switch (idx) {
-      0 => 'كوبونات العجلة اليومية ونقاط على كل طلب',
-      1 => 'كوبون عضوية 10% ومزايا البرونزية',
-      2 => 'نقاط مضاعفة وكوبون عضوية 15%',
-      _ => 'شحن مجاني دائماً، نقاط مضاعفة وكوبون 20%',
+      0 => 'كوبون عضوية 5%، ونقطة لكل 10 ريالات من قيمة القطع',
+      1 => 'كوبون عضوية 10%، ونقطة لكل 10 ريالات من قيمة القطع',
+      2 => 'كوبون عضوية 15% ونقاط ×1.5',
+      _ => 'شحن مجاني دائماً، كوبون عضوية 20% ونقاط ×2',
     };
     if (idx >= 3) {
       return MembershipTier(idx, tierNames[idx], benefit, 1, null, 0, 0);
     }
     final next = idx + 1;
-    final byPoints = points / tierPoints[next];
+    final byPoints = lifetimePoints / tierPoints[next];
     final byOrders = qualifyingOrders / tierOrders[next];
     final progress =
         (byPoints > byOrders ? byPoints : byOrders).clamp(0.0, 1.0);
@@ -782,7 +779,7 @@ class Store extends ChangeNotifier {
       benefit,
       progress,
       tierNames[next],
-      (tierPoints[next] - points).clamp(0, tierPoints[next]),
+      (tierPoints[next] - lifetimePoints).clamp(0, tierPoints[next]),
       (tierOrders[next] - qualifyingOrders).clamp(0, tierOrders[next]),
     );
   }
@@ -790,11 +787,10 @@ class Store extends ChangeNotifier {
   String get tierName => tier.name;
   double get tierProgress => tier.progress;
   String get tierBenefit => tier.benefit;
-  int get pointsMultiplier => tierIndex >= 2 ? 2 : 1;
+  double get pointsMultiplier => PointsRules.tierMultipliers[tierIndex];
 
   Future<String?> claimTierCoupon() async {
-    if (tierIndex == 0) return 'وصلي للفضية عشان يفتح كوبون العضوية';
-    final code = tierIndex == 1 ? 'TIER10' : tierIndex == 2 ? 'TIER15' : 'TIER20';
+    final code = PointsRules.tierCouponCodes[tierIndex];
     try {
       final client = Supabase.instance.client;
       final uid = client.auth.currentUser?.id;
@@ -894,7 +890,7 @@ class Store extends ChangeNotifier {
       if (uid == null) return;
       final base = {
         'id': uid, 'full_name': name, 'email': email,
-        'phone': phone, 'points': points,
+        'phone': phone, 'points': points, 'lifetime_points': lifetimePoints,
       };
       try {
         await client.from('profiles').upsert({
@@ -929,9 +925,23 @@ class Store extends ChangeNotifier {
           'stage': m['stage'] ?? 0,
           'history': m['status_history'] ?? [],
           'date': m['created_at'],
+          'itemsData': m['items'] is List ? m['items'] : null,
+          'coupon': m['coupon_code'],
         });
       }
       if (remote.isNotEmpty) {
+        // Preserve local points bookkeeping across the remote refresh.
+        for (final r in remote) {
+          final local = orders.where((o) =>
+              '${o['remoteId']}' == '${r['remoteId']}' ||
+              '${o['no']}' == '${r['no']}').firstOrNull;
+          if (local != null) {
+            for (final k in ['productsSar','pointsEarned','pointsAwarded','pointsReversed','itemsData']) {
+              if (local[k] != null) r[k] = local[k];
+            }
+          }
+          r['productsSar'] ??= PointsRules.productsSarOf(r);
+        }
         final remoteKeys = remote.map((e) => '${e['remoteId']}|${e['no']}').toSet();
         final localOnly = orders.where((o) =>
             o['remoteId'] == null &&
@@ -940,6 +950,7 @@ class Store extends ChangeNotifier {
         orders = [...remote, ...localOnly];
         await save();
       }
+      await reconcilePoints();
     } catch (_) {
     } finally {
       syncingOrders = false;
@@ -951,7 +962,7 @@ class Store extends ChangeNotifier {
     'GMR15': ('أهلاً بيك', 15),
     'BDAY20': ('عيد ميلادك', 20),
     'FREE300': ('شحن علينا', 0),
-    'PTS10': ('نقاطك', 10),
+    PointsRules.redeemCode: ('نقاطك', PointsRules.redeemPercent),
   };
 
   /// Seed the customer's coupons in DB once, return her coupon rows.
@@ -964,7 +975,7 @@ class Store extends ChangeNotifier {
       if ((rows as List).isEmpty) {
         await client.from('coupons').insert([
           for (final e in couponDefs.entries)
-            if (e.key != 'PTS10')
+            if (e.key != PointsRules.redeemCode)
               {
                 'user_id': uid,
                 'code': e.key,
@@ -1023,35 +1034,33 @@ class Store extends ChangeNotifier {
     } catch (_) {}
   }
 
-  /// Points: earn 1 per 2 SAR of order total, recorded in ledger.
+  /// Record a points movement in profile + ledger.
   Future<void> _recordPoints(int delta, String reason) async {
     try {
       final client = Supabase.instance.client;
       final uid = client.auth.currentUser?.id;
       if (uid == null) return;
-      await client.from('profiles').update({'points': points}).eq('id', uid);
+      try {
+        await client.from('profiles').update(
+            {'points': points, 'lifetime_points': lifetimePoints}).eq('id', uid);
+      } catch (_) {
+        await client.from('profiles').update({'points': points}).eq('id', uid);
+      }
       await client.from('points_ledger').insert(
           {'user_id': uid, 'delta': delta, 'reason': reason, 'balance': points});
     } catch (_) {}
   }
 
-  /// Welcome 250 points: granted ONCE per account/device, recorded in
-  /// the ledger. (Previously re-granted on every login at balance 0.)
-  Future<void> grantWelcomePointsOnce() async {
-    _p ??= await SharedPreferences.getInstance();
-    if (_p!.getBool('welcomePointsGranted') == true) return;
-    await _p!.setBool('welcomePointsGranted', true);
-    if (points == 0) {
-      points = 250;
-      await save();
-      await _recordPoints(250, 'نقاط ترحيبية');
-    }
-  }
+  /// Registration benefit is the bronze 5% membership coupon, not
+  /// free points: points are earned only from confirmed orders.
+  Future<void> grantWelcomePointsOnce() async {}
 
-  /// Redeem 100 points -> PTS10 coupon in DB.
+  /// Redeem 100 points -> PTS5: 5% off products, capped at 50 SAR.
   Future<String?> redeemPoints() async {
-    if (points < 100) return 'نقاطك أقل من 100، كمّلي طلباتك وارجعي';
-    points -= 100;
+    if (points < PointsRules.redeemPoints) {
+      return 'نقاطك أقل من 100، كمّلي طلباتك وارجعي';
+    }
+    points -= PointsRules.redeemPoints;
     await save();
     try {
       final client = Supabase.instance.client;
@@ -1059,17 +1068,77 @@ class Store extends ChangeNotifier {
       if (uid != null) {
         await client.from('coupons').insert({
           'user_id': uid,
-          'code': 'PTS10',
-          'title': 'نقاطك',
-          'percent': 10,
+          'code': PointsRules.redeemCode,
+          'title': 'نقاطك: خصم 5% حتى 50 ريالاً',
+          'percent': PointsRules.redeemPercent,
           'expires_at':
               DateTime.now().add(const Duration(days: 30)).toIso8601String(),
         });
       }
     } catch (_) {}
-    await _recordPoints(-100, 'استبدال 100 نقطة بكوبون PTS10');
+    await _recordPoints(-PointsRules.redeemPoints,
+        'استبدال 100 نقطة بكوبون PTS5 (خصم 5% حتى 50 ريالاً)');
     notifyListeners();
     return null;
+  }
+
+  /// Award points after payment confirmation; deduct on cancel/refund.
+  /// Idempotent per order via local flags + ledger reason check, so the
+  /// admin award and the app sync can never double-credit.
+  Future<void> reconcilePoints() async {
+    var changed = false;
+    for (final o in orders) {
+      final no = o['no'];
+      if (PointsRules.isConfirmed(o) && o['pointsAwarded'] != true) {
+        final products = PointsRules.productsSarOf(o);
+        if (products <= 0) continue;
+        final earned = PointsRules.earned(products, tierIndex);
+        o['productsSar'] = products;
+        o['pointsEarned'] = earned;
+        o['pointsAwarded'] = true;
+        o['pointsReversed'] = false;
+        changed = true;
+        var alreadyInLedger = false;
+        try {
+          final client = Supabase.instance.client;
+          final uid = client.auth.currentUser?.id;
+          if (uid != null) {
+            final row = await client.from('points_ledger').select()
+                .eq('user_id', uid).eq('reason', 'طلب رقم $no').maybeSingle();
+            alreadyInLedger = row != null;
+            if (alreadyInLedger) {
+              final prof = await client.from('profiles').select()
+                  .eq('id', uid).maybeSingle();
+              if (prof != null) {
+                points = (prof['points'] as num?)?.toInt() ?? points;
+                lifetimePoints =
+                    (prof['lifetime_points'] as num?)?.toInt() ?? lifetimePoints;
+              }
+            }
+          }
+        } catch (_) {}
+        if (!alreadyInLedger && earned > 0) {
+          points += earned;
+          lifetimePoints += earned;
+          await _recordPoints(earned, 'طلب رقم $no');
+        }
+      } else if (PointsRules.isCancelled(o) &&
+          o['pointsAwarded'] == true &&
+          o['pointsReversed'] != true) {
+        final earned = (o['pointsEarned'] as num?)?.toInt() ?? 0;
+        o['pointsReversed'] = true;
+        o['pointsAwarded'] = false;
+        changed = true;
+        if (earned > 0) {
+          final deducted = earned > points ? points : earned;
+          points -= deducted;
+          lifetimePoints =
+              lifetimePoints > earned ? lifetimePoints - earned : 0;
+          await _recordPoints(-deducted, 'خصم نقاط طلب ملغي/مسترد رقم $no');
+        }
+      }
+    }
+    if (changed) await save();
   }
 
   Future<Map<String, dynamic>> placeOrder(String? noticePath, [Map<String, dynamic>? ocr]) async {
@@ -1092,10 +1161,10 @@ class Store extends ChangeNotifier {
     };
     orders.insert(0, order);
     final usedCoupon = coupon;
-    final earned = (totalSar / 2).round() * pointsMultiplier;
-    points += earned;
+    // No points yet: they are added only after payment confirmation.
+    order['productsSar'] = cartSar;
+    order['pointsPending'] = PointsRules.earned(cartSar, tierIndex);
     order['coupon'] = usedCoupon;
-    order['pointsEarned'] = earned;
     cart = [];
     coupon = null;
     await save();
@@ -1156,7 +1225,6 @@ class Store extends ChangeNotifier {
         if (inserted['order_no'] != null) order['no'] = inserted['order_no'];
         order['paymentStatus'] = 'pending';
         await _consumeCoupon(usedCoupon);
-        await _recordPoints(earned, 'طلب رقم ${order['no']}');
         await save();
       }
     } catch (_) {}
@@ -1704,6 +1772,7 @@ class _AuthPageState extends State<AuthPage> {
           store.name = (row['full_name'] ?? store.name).toString();
           store.phone = (row['phone'] ?? store.phone).toString();
           store.points = (row['points'] as num?)?.toInt() ?? store.points;
+          store.lifetimePoints = (row['lifetime_points'] as num?)?.toInt() ?? store.lifetimePoints;
           return;
         }
       }
@@ -1712,7 +1781,7 @@ class _AuthPageState extends State<AuthPage> {
         'full_name': store.name,
         'email': store.email,
         'phone': store.phone,
-        'points': store.points,
+        'points': store.points, 'lifetime_points': store.lifetimePoints,
       });
     } catch (_) {}
   }
@@ -3927,6 +3996,10 @@ class _CartPageState extends State<CartPage> {
                     'سعر نهائي ثابت، لا يتغير بعد الدفع',
                     style: TextStyle(color: muted),
                   ),
+                  Text(
+                    'ستكسبين ${PointsRules.earned(store.cartSar, store.tierIndex)} نقطة من قيمة القطع، تُضاف بعد تأكيد الدفع',
+                    style: const TextStyle(color: terracotta, fontWeight: FontWeight.w700),
+                  ),
                   const SizedBox(height: 20),
                   GradientButton('إتمام الطلب والدفع ببنكك',
                       icon: Icons.lock_rounded,
@@ -4738,7 +4811,7 @@ class AccountPage extends StatelessWidget {
                                 fontSize: 19,
                                 fontWeight: FontWeight.w800)),
                         const Spacer(),
-                        Text('${fmt(store.points)} نقطة',
+                        Text('${fmt(store.points)} نقطة متاحة',
                             style: const TextStyle(color: Color(0xFFFFE9D6))),
                       ]),
                       const SizedBox(height: 8),
@@ -4762,7 +4835,7 @@ class AccountPage extends StatelessWidget {
                               : 'باقي ليك ${fmt(tier.pointsToNext)} نقطة أو ${tier.ordersToNext} طلبات لعضوية ${tier.nextName}',
                           style: const TextStyle(
                               color: Color(0xFFFFE9D6), fontSize: 13)),
-                      if (tier.index > 0) ...[
+                      ...[
                         const SizedBox(height: 12),
                         OutlinedButton(
                           onPressed: () async {
@@ -4812,6 +4885,14 @@ class AccountPage extends StatelessWidget {
                     'دليل المقاسات',
                     'جدول الصدر والخصر والورك بالسنتيمتر',
                     () => showSizeGuide(context),
+                  ),
+                  _tile(
+                    context,
+                    Icons.stars_outlined,
+                    'نقاطي وعضويتي',
+                    'كيف تكسبي وتستبدلي، ومزايا كل عضوية',
+                    () => Navigator.push(context,
+                        MaterialPageRoute(builder: (_) => const PointsPage())),
                   ),
                   _tile(
                     context,
@@ -5605,6 +5686,62 @@ class _SupportPageState extends State<SupportPage> {
   );
 }
 
+
+/// Explanation page: one place that states the whole points system.
+class PointsPage extends StatelessWidget {
+  const PointsPage({super.key});
+  @override
+  Widget build(BuildContext context) {
+    final tier = store.tier;
+    Widget card(String title, String body) => Card(
+          elevation: 0, color: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20),
+              side: const BorderSide(color: line)),
+          child: Padding(padding: const EdgeInsets.all(18),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Text(title, style: head(20, plum)),
+              const SizedBox(height: 8),
+              Text(body, style: const TextStyle(fontSize: 15.5, height: 1.8, color: ink)),
+            ])),
+        );
+    return Scaffold(
+      appBar: AppBar(title: Text('نقاطي وعضويتي', style: head(26, plum))),
+      body: ListView(padding: const EdgeInsets.all(20), children: [
+        Container(padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(gradient: plumGradient, borderRadius: BorderRadius.circular(24)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text('عضويتك ${tier.name}', style: const TextStyle(color: Colors.white, fontSize: 21, fontWeight: FontWeight.w800)),
+            const SizedBox(height: 8),
+            Text('${fmt(store.points)} نقطة متاحة للاستبدال، و${fmt(store.lifetimePoints)} نقطة مكتسبة في حسابك كله، و${store.qualifyingOrders} طلبات مؤكدة',
+                style: const TextStyle(color: Color(0xFFFFE9D6), height: 1.7)),
+            const SizedBox(height: 8),
+            Text(tier.isTop ? 'وصلتي أعلى عضوية في قُمرية'
+                : 'باقي ليك ${fmt(tier.pointsToNext)} نقطة مكتسبة أو ${tier.ordersToNext} طلبات مؤكدة لعضوية ${tier.nextName}',
+                style: const TextStyle(color: Color(0xFFF3D9E4))),
+          ])),
+        const SizedBox(height: 16),
+        card('كيف تكسبين النقاط؟',
+            'نقطة واحدة لكل 10 ريالات كاملة من قيمة القطع فقط، بدون الشحن ورسوم الخدمة. مثال: قطع بقيمة 241 ريالاً = 24 نقطة.\n'
+            'النقاط ما بتتضاف عند إرسال الطلب، بتتضاف بعد تأكيد الدفع واكتمال الطلب. ولو اتلغى الطلب أو استُرد مبلغه، بتتخصم نقاطه.'),
+        const SizedBox(height: 12),
+        card('كيف تستبدلينها؟',
+            'كل 100 نقطة = كوبون PTS5: خصم 5% على قيمة القطع، بحد أقصى 50 ريالاً. يعني لو القطع بـ400 ريال الخصم 20 ريالاً، ولو بـ2,000 ريال الخصم 50 ريالاً وهو الحد الأقصى.\n'
+            'الاستبدال بينقص نقاطك المتاحة، لكن عضويتك ما بتنزل لأنها محسوبة من كل نقاطك المكتسبة وطلباتك المؤكدة.'),
+        const SizedBox(height: 12),
+        card('العضويات ومزاياها',
+            'برونزية: من التسجيل، كوبون عضوية 5%.\n'
+            'فضية: 500 نقطة مكتسبة أو 3 طلبات مؤكدة، كوبون عضوية 10%.\n'
+            'ذهبية: 1,500 نقطة مكتسبة أو 8 طلبات مؤكدة، كوبون 15% ونقاط ×1.5.\n'
+            'قُمرية: 4,000 نقطة مكتسبة أو 20 طلباً مؤكداً، كوبون 20% ونقاط ×2 وشحن مجاني دائماً.\n'
+            'الوصول لأي عضوية بيكون بالنقاط أو الطلبات، أيهما يتحقق أولاً.'),
+        const SizedBox(height: 12),
+        card('مثال محسوب',
+            'قطع بقيمة 241 ريالاً في 3 طلبات مؤكدة: النقاط 24 نقطة (241 ÷ 10)، والعضوية فضية لأن الطلبات المؤكدة وصلت 3، حتى لو النقاط أقل من 500.'),
+      ]),
+    );
+  }
+}
+
 class CouponsPage extends StatefulWidget {
   const CouponsPage({super.key});
   @override
@@ -5770,7 +5907,7 @@ class _CouponsPageState extends State<CouponsPage> {
               leading: const Icon(Icons.stars, color: gold),
               title: Text('نقاطك بتزيد مع كل طلب', style: head(19, plum)),
               subtitle: Text(
-                'عندك ${fmt(store.points)} نقطة، وكل 100 نقطة تتحول لكوبون خصم 10%',
+                'عندك ${fmt(store.points)} نقطة متاحة. كل 100 نقطة = كوبون خصم 5% على قيمة القطع، بحد أقصى 50 ريالاً',
               ),
               trailing: FilledButton(
                 style: FilledButton.styleFrom(backgroundColor: plum),
@@ -5779,8 +5916,8 @@ class _CouponsPageState extends State<CouponsPage> {
                   if (!context.mounted) return;
                   setState(() {});
                   snack(context,
-                      err ?? 'تم الاستبدال، كوبون PTS10 جاهز في سلتك');
-                  if (err == null) store.coupon = 'PTS10';
+                      err ?? 'تم الاستبدال، كوبون PTS5 جاهز في سلتك (5% حتى 50 ريالاً)');
+                  if (err == null) store.coupon = PointsRules.redeemCode;
                 },
                 child: const Text('استبدلي'),
               ),
