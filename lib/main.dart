@@ -1311,6 +1311,14 @@ class Store extends ChangeNotifier {
   double get discountSar {
     // Birthday coupon gives no discount outside the actual birthday,
     // even if it was applied earlier and left in the cart.
+    if (coupon != null &&
+        !CouponRules.isEligibleCode(coupon!, tierIndex: tierIndex)) {
+      return 0;
+    }
+    if (coupon != null &&
+        !CouponRules.isEligibleCode(coupon!, tierIndex: tierIndex)) {
+      coupon = null;
+    }
     if (coupon != null && CouponRules.isBirthdayCode(coupon!)) {
       final win = CouponRules.birthdayWindow(dateOfBirth);
       if (!win.eligible || coupon != CouponRules.birthdayCode(win.year)) {
@@ -1469,7 +1477,7 @@ class Store extends ChangeNotifier {
           await client.from('coupons').insert({
             'user_id': uid,
             'code': result,
-            'title': 'عجلة قُمرية',
+            'title': 'عجلة قُمرية — فزتي',
             'percent': couponPct[result] ?? 0,
             'expires_at': DateTime.now()
                 .add(const Duration(days: 7))
@@ -1705,6 +1713,18 @@ class Store extends ChangeNotifier {
         if (!CouponRules.isBirthdayCode(code)) return true;
         return win.eligible && code == CouponRules.birthdayCode(win.year);
       }).toList();
+      // Remove/hide unearned seeded tier & wheel coupons.
+      final unearned = rows
+          .where((r) => !CouponRules.isEligible(r, tierIndex: tierIndex))
+          .toList();
+      for (final r in unearned) {
+        try {
+          await client.from('coupons').delete().eq('id', r['id']);
+        } catch (_) {}
+      }
+      rows = rows
+          .where((r) => CouponRules.isEligible(r, tierIndex: tierIndex))
+          .toList();
       rows = CouponRules.dedupe(rows);
       rows.sort((a, b) {
         int rank(Map<String, dynamic> r) => switch (CouponRules.statusFor(r)) {
@@ -1726,6 +1746,9 @@ class Store extends ChangeNotifier {
   /// Birthday codes additionally require a registered DOB in-window.
   Future<String?> validateCoupon(String code) async {
     if (!CouponRules.isKnownCode(code)) return 'هذا الكوبون غير صالح';
+    if (!CouponRules.isEligibleCode(code, tierIndex: tierIndex)) {
+      return 'هذا الكوبون ما متاح لعضويتك الحالية';
+    }
     if (CouponRules.isBirthdayCode(code)) {
       final win = CouponRules.birthdayWindow(dateOfBirth);
       if (dateOfBirth == null) {
@@ -1747,6 +1770,9 @@ class Store extends ChangeNotifier {
           .eq('code', code);
       if ((rows as List).isEmpty) return 'هذا الكوبون غير موجود في حسابك';
       final row = (rows.first as Map).cast<String, dynamic>();
+      if (!CouponRules.isEligible(row, tierIndex: tierIndex)) {
+        return 'هذا الكوبون غير متاح في حسابك';
+      }
       if (row['used'] == true) return 'هذا الكوبون استُعمل من قبل';
       final exp = DateTime.tryParse('${row['expires_at'] ?? ''}');
       if (exp != null && exp.isBefore(DateTime.now())) {
@@ -2011,6 +2037,14 @@ class Store extends ChangeNotifier {
   ]) async {
     // Final cart validation: a birthday coupon left in the cart gives no
     // discount and is not recorded unless today IS her birthday.
+    if (coupon != null &&
+        !CouponRules.isEligibleCode(coupon!, tierIndex: tierIndex)) {
+      return 0;
+    }
+    if (coupon != null &&
+        !CouponRules.isEligibleCode(coupon!, tierIndex: tierIndex)) {
+      coupon = null;
+    }
     if (coupon != null && CouponRules.isBirthdayCode(coupon!)) {
       final win = CouponRules.birthdayWindow(dateOfBirth);
       if (!win.eligible || coupon != CouponRules.birthdayCode(win.year)) {
@@ -6572,7 +6606,7 @@ class AccountPage extends StatelessWidget {
                             future: store.fetchCoupons(),
                             builder: (_, snap) {
                               final rows = snap.data ?? const [];
-                              final active = CouponRules.usableCount(rows);
+                              final active = CouponRules.usableCount(rows, tierIndex: store.tierIndex);
                               return _stat('$active', 'كوبوناتي');
                             },
                           ),

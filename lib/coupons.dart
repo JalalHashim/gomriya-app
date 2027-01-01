@@ -127,16 +127,48 @@ class CouponRules {
     return best.values.toList();
   }
 
-  /// Real usable coupons: active, known code, deduped. This is the only
-  /// number shown as the coupon count.
-  static int usableCount(List<Map<String, dynamic>> rows, {DateTime? now}) =>
-      dedupe(rows, now: now)
-          .where(
-            (r) =>
-                statusFor(r, now: now) == 'active' &&
-                isKnownCode('${r['code']}'),
-          )
-          .length;
+  /// Earned eligibility: welcome coupons for everyone; membership coupon
+  /// ONLY for the customer's current tier; wheel coupons ONLY when really
+  /// won (marked at grant time); points coupon only when redeemed.
+  /// Seeded/unearned rows are hidden and never counted or applied.
+  static bool isEligible(
+    Map<String, dynamic> row, {
+    required int tierIndex,
+  }) {
+    final code = '${row['code']}';
+    final title = '${row['title'] ?? ''}';
+    if (code == 'GMR15' || code == 'FREE300') return true;
+    if (isBirthdayCode(code)) return true; // window filtered by caller
+    if (code.startsWith('TIER')) {
+      const codes = ['TIER5', 'TIER10', 'TIER15', 'TIER20'];
+      return code == codes[tierIndex.clamp(0, 3)];
+    }
+    if (code.startsWith('WHEEL')) return title.contains('فزتي');
+    if (code == 'PTS5') return title.contains('نقاطك');
+    return false;
+  }
+
+  static bool isEligibleCode(String code, {required int tierIndex}) {
+    if (code.startsWith('TIER')) {
+      const codes = ['TIER5', 'TIER10', 'TIER15', 'TIER20'];
+      return code == codes[tierIndex.clamp(0, 3)];
+    }
+    return isKnownCode(code);
+  }
+
+  /// Real usable coupons: active, eligible, deduped. This is the only
+  /// number shown as the coupon count, and it equals the visible list.
+  static int usableCount(
+    List<Map<String, dynamic>> rows, {
+    DateTime? now,
+    int tierIndex = 0,
+  }) => dedupe(rows, now: now)
+      .where(
+        (r) =>
+            statusFor(r, now: now) == 'active' &&
+            isEligible(r, tierIndex: tierIndex),
+      )
+      .length;
 
   static String benefitFor(String code, int percent) {
     if (code == 'FREE300') return 'شحن مجاني لطلب فوق 300 ريال';
