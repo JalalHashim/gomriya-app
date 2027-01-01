@@ -1717,7 +1717,7 @@ class Store extends ChangeNotifier {
           'title': couponDefs[code]!.$1,
           'percent': couponDefs[code]!.$2,
           'expires_at': DateTime.now()
-              .add(Duration(days: drip.expiryDays))
+              .add(Duration(hours: drip.expiryHours))
               .toIso8601String(),
         });
         changed = true;
@@ -8310,10 +8310,21 @@ class CouponsPage extends StatefulWidget {
 
 class _CouponsPageState extends State<CouponsPage> {
   List<Map<String, dynamic>>? rows;
+  Timer? _tick;
   @override
   void initState() {
     super.initState();
     _load();
+    // Live countdown: re-render every second; expired coupons vanish.
+    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _tick?.cancel();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -8483,7 +8494,7 @@ class _CouponsPageState extends State<CouponsPage> {
                     active,
                   ),
                   _chip(CouponRules.statusLabel(status), active),
-                  _chip(CouponRules.expiryLabel(r), active),
+                  _chip(couponCountdownLabel(r), active),
                   if (selected) _chip('مطبّق في سلتك', active),
                 ],
               ),
@@ -8559,12 +8570,6 @@ class _CouponsPageState extends State<CouponsPage> {
                     'مستعملة',
                     list
                         .where((r) => CouponRules.statusFor(r) == 'used')
-                        .toList(),
-                  ),
-                  _section(
-                    'منتهية',
-                    list
-                        .where((r) => CouponRules.statusFor(r) == 'expired')
                         .toList(),
                   ),
                   const SizedBox(height: 8),

@@ -207,13 +207,13 @@ class CouponDrip {
     this.shippingDelayDays = 4,
     this.tierDelayDays = 7,
     this.inactivityDays = 3,
-    this.expiryDays = 7,
+    this.expiryHours = 48,
   });
   final int welcomeDelayDays;
   final int shippingDelayDays;
   final int tierDelayDays;
   final int inactivityDays;
-  final int expiryDays;
+  final int expiryHours;
 
   factory CouponDrip.fromJson(Object? v) {
     if (v is! Map) return const CouponDrip();
@@ -223,7 +223,7 @@ class CouponDrip {
       shippingDelayDays: n('shipping_delay_days', 4),
       tierDelayDays: n('tier_delay_days', 7),
       inactivityDays: n('inactivity_days', 3),
-      expiryDays: n('expiry_days', 7),
+      expiryHours: n('expiry_hours', n('expiry_days', 2) * 24),
     );
   }
 
@@ -245,4 +245,17 @@ class CouponDrip {
     return accountAgeDays >= delayFor(code) ||
         daysSinceLastOrder >= inactivityDays;
   }
+}
+
+
+/// Live countdown text for a coupon expiry (hours:minutes:seconds).
+String couponCountdownLabel(Map<String, dynamic> row, {DateTime? now}) {
+  final exp = DateTime.tryParse('${row['expires_at'] ?? ''}');
+  if (exp == null) return 'بدون تاريخ انتهاء';
+  final left = exp.difference(now ?? DateTime.now());
+  if (left.isNegative) return 'انتهى';
+  final h = left.inHours;
+  final m = left.inMinutes.remainder(60).toString().padLeft(2, '0');
+  final sec = left.inSeconds.remainder(60).toString().padLeft(2, '0');
+  return 'ينتهي بعد $h:$m:$sec';
 }
