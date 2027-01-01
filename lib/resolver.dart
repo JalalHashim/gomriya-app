@@ -853,8 +853,7 @@ class _FlyingDoveState extends State<_FlyingDove>
       final u = t - 0.10 * math.sin(t * math.pi * 2) / (math.pi * 2);
       final pos = _loopAt(u);
       final tan = _loopAt((u + 0.004).clamp(0, 1)) - _loopAt((u - 0.004).clamp(0, 1));
-      var flip = (tan.dx / 5).clamp(-1.0, 1.0);
-      if (flip.abs() < 0.88) flip = flip.isNegative ? -0.88 : 0.88; // no vertical stretch
+      final flip = tan.dx.isNegative ? -1.0 : 1.0; // mirror only, never squeeze
       final pitch = math.atan2(tan.dy, tan.dx.abs());
       final rot = (pitch * 0.35 - 0.08 * math.sin(u * math.pi * 2))
           .clamp(-0.26, 0.26);
