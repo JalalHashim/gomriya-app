@@ -1402,6 +1402,16 @@ class Store extends ChangeNotifier {
 
   Future<String?> claimTierCoupon() async {
     final code = PointsRules.tierCouponCodes[tierIndex];
+    // Drip timing applies to membership coupons too: not stacked with
+    // another active incentive, and after delay/inactivity.
+    final existing = await fetchCoupons();
+    final hasOtherActive = existing.any(
+      (r) =>
+          r['code'] != code && CouponRules.statusFor(r) == 'active',
+    );
+    if (hasOtherActive && !existing.any((r) => r['code'] == code)) {
+      return 'عندك كوبون جاهز هسي، استعمليه أول وكوبون العضوية بيجي بعده';
+    }
     try {
       final client = Supabase.instance.client;
       final uid = client.auth.currentUser?.id;
@@ -1662,21 +1672,56 @@ class Store extends ChangeNotifier {
           ((await client.from('coupons').select().eq('user_id', uid)) as List)
               .cast<Map<String, dynamic>>();
       var changed = false;
-      if (rows.isEmpty) {
-        await client.from('coupons').insert([
-          for (final e in couponDefs.entries)
-            if (e.key != PointsRules.redeemCode)
-              {
-                'user_id': uid,
-                'code': e.key,
-                'title': e.value.$1,
-                'percent': e.value.$2,
-                'expires_at': DateTime.now()
-                    .add(const Duration(days: 30))
-                    .toIso8601String(),
-              },
-        ]);
+      // Drip: one incentive at a time, after delay/inactivity (admin
+      // rules in app_config.coupon_drip), with a short expiry.
+      var drip = const CouponDrip();
+      try {
+        final cfg = await client
+            .from('app_config')
+            .select()
+            .eq('id', 1)
+            .maybeSingle();
+        drip = CouponDrip.fromJson(cfg?['coupon_drip']);
+      } catch (_) {}
+      final createdAt = DateTime.tryParse(
+        client.auth.currentUser?.createdAt ?? '',
+      );
+      final ageDays = createdAt == null
+          ? 999
+          : DateTime.now().difference(createdAt).inDays;
+      final lastOrder = orders
+          .map((o) => DateTime.tryParse('${o['date'] ?? ''}'))
+          .whereType<DateTime>()
+          .fold<DateTime?>(null, (a, b) => a == null || b.isAfter(a) ? b : a);
+      final sinceOrder = lastOrder == null
+          ? ageDays
+          : DateTime.now().difference(lastOrder).inDays;
+      bool hasActiveIncentive() => rows.any(
+        (r) =>
+            CouponRules.statusFor(r) == 'active' &&
+            CouponRules.isEligible(r, tierIndex: tierIndex),
+      );
+      for (final code in ['GMR15', 'FREE300']) {
+        if (rows.any((r) => r['code'] == code)) continue;
+        if (!drip.due(
+          code,
+          accountAgeDays: ageDays,
+          daysSinceLastOrder: sinceOrder,
+          hasActiveIncentive: hasActiveIncentive(),
+        )) {
+          continue;
+        }
+        await client.from('coupons').insert({
+          'user_id': uid,
+          'code': code,
+          'title': couponDefs[code]!.$1,
+          'percent': couponDefs[code]!.$2,
+          'expires_at': DateTime.now()
+              .add(Duration(days: drip.expiryDays))
+              .toIso8601String(),
+        });
         changed = true;
+        break; // one at a time
       }
       // Birthday: remove the old generic BDAY20 that was seeded without a
       // date of birth, and grant the yearly coupon only in-window.

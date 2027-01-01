@@ -196,3 +196,53 @@ class CouponRules {
     return 'ينتهي بعد $days يوماً ($date)';
   }
 }
+
+
+/// Coupon drip: incentives appear one at a time, after a delay or a
+/// period of browsing without ordering, to entice — never all together.
+/// All numbers are admin-configurable via app_config.coupon_drip.
+class CouponDrip {
+  const CouponDrip({
+    this.welcomeDelayDays = 1,
+    this.shippingDelayDays = 4,
+    this.tierDelayDays = 7,
+    this.inactivityDays = 3,
+    this.expiryDays = 7,
+  });
+  final int welcomeDelayDays;
+  final int shippingDelayDays;
+  final int tierDelayDays;
+  final int inactivityDays;
+  final int expiryDays;
+
+  factory CouponDrip.fromJson(Object? v) {
+    if (v is! Map) return const CouponDrip();
+    int n(String k, int d) => (v[k] as num?)?.toInt() ?? d;
+    return CouponDrip(
+      welcomeDelayDays: n('welcome_delay_days', 1),
+      shippingDelayDays: n('shipping_delay_days', 4),
+      tierDelayDays: n('tier_delay_days', 7),
+      inactivityDays: n('inactivity_days', 3),
+      expiryDays: n('expiry_days', 7),
+    );
+  }
+
+  int delayFor(String code) => switch (code) {
+    'GMR15' => welcomeDelayDays,
+    'FREE300' => shippingDelayDays,
+    _ => tierDelayDays,
+  };
+
+  /// Due when account is old enough OR she has browsed without ordering
+  /// for the inactivity period, and no other incentive is active.
+  bool due(
+    String code, {
+    required int accountAgeDays,
+    required int daysSinceLastOrder,
+    required bool hasActiveIncentive,
+  }) {
+    if (hasActiveIncentive) return false;
+    return accountAgeDays >= delayFor(code) ||
+        daysSinceLastOrder >= inactivityDays;
+  }
+}
