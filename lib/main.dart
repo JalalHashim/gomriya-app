@@ -22,6 +22,7 @@ import 'bankak_ocr.dart';
 import 'points.dart';
 import 'coupons.dart';
 import 'splash_rotation.dart';
+import 'apple_map.dart';
 
 const plum = Color(0xFF5C2440);
 const terracotta = Color(0xFFB06242);
@@ -7224,6 +7225,8 @@ class _AddressPageState extends State<AddressPage> {
   final streetC = TextEditingController(text: store.street);
   final landmarkC = TextEditingController(text: store.landmark);
   final mapC = MapController();
+  final appleMapC = AppleMapController();
+  bool get _useAppleMap => Platform.isIOS;
   LatLng pin = _safePin(store.lat, store.lng);
   static LatLng _safePin(double? lat, double? lng) {
     bool ok(double? v, double max) =>
@@ -7262,9 +7265,13 @@ class _AddressPageState extends State<AddressPage> {
 
   void _zoomBy(double delta) {
     final z = (zoom + delta).clamp(4.0, 19.0);
-    try {
-      mapC.move(pin, z);
-    } catch (_) {}
+    if (_useAppleMap) {
+      appleMapC.zoomBy(delta);
+    } else {
+      try {
+        mapC.move(pin, z);
+      } catch (_) {}
+    }
     setState(() => zoom = z);
   }
 
@@ -7342,9 +7349,13 @@ class _AddressPageState extends State<AddressPage> {
       pin = LatLng(pos.latitude, pos.longitude);
       gpsPoint = pin;
       zoom = 17;
-      try {
-        mapC.move(pin, zoom);
-      } catch (_) {}
+      if (_useAppleMap) {
+        appleMapC.move(pin.latitude, pin.longitude, zoom);
+      } else {
+        try {
+          mapC.move(pin, zoom);
+        } catch (_) {}
+      }
       setState(() {});
       if (!auto) {
         snack(
@@ -7392,7 +7403,18 @@ class _AddressPageState extends State<AddressPage> {
               height: 320,
               child: Stack(
                 children: [
-                  FlutterMap(
+                  if (_useAppleMap)
+                    Positioned.fill(
+                      child: AppleMapView(
+                        controller: appleMapC,
+                        lat: pin.latitude,
+                        lng: pin.longitude,
+                        zoom: zoom,
+                        onCenterChanged: (la, ln) => pin = LatLng(la, ln),
+                      ),
+                    )
+                  else
+                    FlutterMap(
                     mapController: mapC,
                     options: MapOptions(
                       initialCenter: pin,
@@ -7524,7 +7546,7 @@ class _AddressPageState extends State<AddressPage> {
                       ),
                     ),
                   ),
-                  if (tilesFailed)
+                  if (!_useAppleMap && tilesFailed)
                     Positioned(
                       left: 16,
                       right: 16,
@@ -7606,10 +7628,12 @@ class _AddressPageState extends State<AddressPage> {
                     snack(context, 'كمّلي: ${missing.join('، ')}');
                     return;
                   }
-                  try {
-                    final c = mapC.camera.center;
-                    if (c.latitude.isFinite && c.longitude.isFinite) pin = c;
-                  } catch (_) {}
+                  if (!_useAppleMap) {
+                    try {
+                      final c = mapC.camera.center;
+                      if (c.latitude.isFinite && c.longitude.isFinite) pin = c;
+                    } catch (_) {}
+                  }
                   store
                     ..city = cityC.text.trim()
                     ..district = districtC.text.trim()
