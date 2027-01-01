@@ -1558,6 +1558,11 @@ class Store extends ChangeNotifier {
       final client = Supabase.instance.client;
       final uid = client.auth.currentUser?.id;
       if (uid == null) return;
+      for (final o in orders.where(
+        (o) => o['remoteId'] == null || o['syncPending'] == true,
+      )) {
+        await pushOrder(o);
+      }
       final rows = await client
           .from('orders')
           .select()
@@ -1892,6 +1897,114 @@ class Store extends ChangeNotifier {
     if (changed) await save();
   }
 
+  /// Push one local order (+ Bankak notice) to Supabase. True only when
+  /// the remote row exists (what admin reads). Failures recorded on the
+  /// order and retried by syncOrders, never swallowed.
+  Future<bool> pushOrder(Map<String, dynamic> order) async {
+    try {
+      final client = Supabase.instance.client;
+      final uid = client.auth.currentUser?.id;
+      if (uid == null) {
+        order['syncPending'] = true;
+        order['syncError'] = 'no_session';
+        return false;
+      }
+      if (order['notice'] != null && order['noticeUrl'] == null) {
+        try {
+          final noticePath = '${order['notice']}';
+          var ext = noticePath.split('.').last.toLowerCase();
+          if (!['jpg', 'jpeg', 'png', 'webp'].contains(ext)) ext = 'jpg';
+          final path = '$uid/${DateTime.now().millisecondsSinceEpoch}.$ext';
+          await client.storage
+              .from('bankak-notices')
+              .upload(path, File(noticePath),
+                  fileOptions: FileOptions(
+                      contentType: ext == 'png'
+                          ? 'image/png'
+                          : ext == 'webp'
+                              ? 'image/webp'
+                              : 'image/jpeg'))
+              .timeout(const Duration(seconds: 60));
+          order['noticeUrl'] = path;
+          order['noticeUploadFailed'] = false;
+        } catch (e) {
+          order['noticeUploadFailed'] = true;
+          order['syncError'] = 'notice_upload:$e';
+          debugPrint('[gomriya-order] notice upload failed: $e');
+        }
+      }
+      if (order['remoteId'] != null) {
+        if (order['noticeUrl'] != null && order['noticeAttached'] != true) {
+          await client.from('orders').update(
+              {'bankak_notice_url': order['noticeUrl']}).eq('id', order['remoteId']);
+          order['noticeAttached'] = true;
+        }
+        order['syncPending'] = order['noticeUploadFailed'] == true;
+        return true;
+      }
+      final ocr = (order['ocr'] as Map?)?.cast<String, dynamic>();
+      final payload = <String, dynamic>{
+        'user_id': uid,
+        'customer_name': name,
+        'customer_phone': order['phone'] ?? phone,
+        'customer_email': email,
+        'delivery_address':
+            '${order['deliveryAddress'] ?? composedAddress}${order['lat'] != null ? ' | الإحداثيات: ${order['lat']},${order['lng']} (https://maps.google.com/?q=${order['lat']},${order['lng']})' : ''}',
+        'items': order['itemsData'],
+        'total_sdg': order['totalSdg'],
+        'coupon_code': order['coupon'],
+        'status': order['status'],
+        'payment_status': 'pending',
+        'bankak_notice_url': order['noticeUrl'],
+        if (ocr != null) ...{
+          'bankak_amount': ocr['bankak_amount'],
+          'bankak_trx_id': ocr['bankak_trx_id'],
+          'bankak_date': ocr['bankak_date'],
+          'bankak_to_account': ocr['bankak_to_account'],
+          'bankak_to_name': ocr['bankak_to_name'],
+        },
+      };
+      final stripSets = <List<String>>[
+        [],
+        ['bankak_amount','bankak_trx_id','bankak_date','bankak_to_account','bankak_to_name'],
+        ['delivery_address'],
+        ['customer_name','customer_phone','customer_email','payment_status'],
+      ];
+      Object? lastError;
+      for (final strip in stripSets) {
+        final attempt = Map<String, dynamic>.from(payload)
+          ..removeWhere((k, _) => strip.contains(k));
+        try {
+          final inserted = await client.from('orders').insert(attempt)
+              .select().single().timeout(const Duration(seconds: 30));
+          order['remoteId'] = inserted['id'];
+          if (inserted['order_no'] != null) order['no'] = inserted['order_no'];
+          order['paymentStatus'] = 'pending';
+          order['noticeAttached'] = order['noticeUrl'] != null;
+          order['syncPending'] = order['noticeUploadFailed'] == true;
+          if (order['syncPending'] != true) order['syncError'] = null;
+          await _consumeCoupon(order['coupon'] as String?);
+          await save();
+          debugPrint('[gomriya-order] remote ${order['no']} notice=${order['noticeUrl']}');
+          return true;
+        } catch (e) {
+          lastError = e;
+          debugPrint('[gomriya-order] insert strip=$strip failed: $e');
+        }
+      }
+      order['syncPending'] = true;
+      order['syncError'] = 'insert:$lastError';
+      await save();
+      return false;
+    } catch (e) {
+      order['syncPending'] = true;
+      order['syncError'] = '$e';
+      debugPrint('[gomriya-order] push failed: $e');
+      return false;
+    }
+  }
+
+
   Future<Map<String, dynamic>> placeOrder(
     String? noticePath, [
     Map<String, dynamic>? ocr,
@@ -1931,82 +2044,11 @@ class Store extends ChangeNotifier {
     order['coupon'] = usedCoupon;
     cart = [];
     coupon = null;
+    order['ocr'] = ocr;
+    order['syncPending'] = true;
     await save();
-    try {
-      final client = Supabase.instance.client;
-      final uid = client.auth.currentUser?.id;
-      if (uid != null) {
-        String? noticeUrl;
-        if (noticePath != null) {
-          // Isolated: a storage failure must not kill the order or the app.
-          try {
-            var ext = noticePath.split('.').last.toLowerCase();
-            if (!['jpg', 'jpeg', 'png', 'webp'].contains(ext)) ext = 'jpg';
-            final path = '$uid/${DateTime.now().millisecondsSinceEpoch}.$ext';
-            await client.storage
-                .from('bankak-notices')
-                .upload(
-                  path,
-                  File(noticePath),
-                  fileOptions: FileOptions(
-                    contentType: ext == 'png'
-                        ? 'image/png'
-                        : ext == 'webp'
-                        ? 'image/webp'
-                        : 'image/jpeg',
-                  ),
-                )
-                .timeout(const Duration(seconds: 60));
-            noticeUrl = path;
-          } catch (_) {
-            order['noticeUploadFailed'] = true;
-          }
-        }
-        final payload = <String, dynamic>{
-          'user_id': uid,
-          'customer_name': name,
-          'customer_phone': phone,
-          'customer_email': email,
-          'delivery_address':
-              '$composedAddress${lat != null ? ' | الإحداثيات: $lat,$lng (https://maps.google.com/?q=$lat,$lng)' : ''}',
-          'items': order['itemsData'],
-          'total_sdg': order['totalSdg'],
-          'coupon_code': usedCoupon,
-          'status': order['status'],
-          'payment_status': 'pending',
-          'bankak_notice_url': noticeUrl,
-          if (ocr != null) ...{
-            'bankak_amount': ocr['bankak_amount'],
-            'bankak_trx_id': ocr['bankak_trx_id'],
-            'bankak_date': ocr['bankak_date'],
-            'bankak_to_account': ocr['bankak_to_account'],
-            'bankak_to_name': ocr['bankak_to_name'],
-          },
-        };
-        Map<String, dynamic> inserted;
-        try {
-          inserted = await client
-              .from('orders')
-              .insert(payload)
-              .select()
-              .single();
-        } catch (_) {
-          payload.removeWhere(
-            (k, _) => k.startsWith('bankak_') && k != 'bankak_notice_url',
-          );
-          inserted = await client
-              .from('orders')
-              .insert(payload)
-              .select()
-              .single();
-        }
-        order['remoteId'] = inserted['id'];
-        if (inserted['order_no'] != null) order['no'] = inserted['order_no'];
-        order['paymentStatus'] = 'pending';
-        await _consumeCoupon(usedCoupon);
-        await save();
-      }
-    } catch (_) {}
+    await pushOrder(order);
+    await save();
     return order;
   }
 }
@@ -5992,6 +6034,12 @@ class _PaymentPageState extends State<PaymentPage> {
                 return;
               }
               if (!context.mounted) return;
+              if (order['syncPending'] == true && order['remoteId'] == null) {
+                snack(
+                  context,
+                  'طلبك محفوظ عندك ولسه ما وصلنا، افتحي التطبيق بعد شوية وحنرسله تلقائياً',
+                );
+              } else
               if (order['noticeUploadFailed'] == true) {
                 snack(
                   context,
