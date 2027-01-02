@@ -770,4 +770,6 @@ const enTranslations = <String, String>{
   'إنتي بعيدة من المكان المكتوب (موقعك الحالي: \$where). متأكدة إن ده عنوان التوصيل الصحيح؟': 'You are far from the place you entered (your current location: \$where). Are you sure this is the right delivery address?',
   'إنتي بعيدة من المكان المكتوب، المسافة حوالي \$km كم. متأكدة إن ده عنوان التوصيل الصحيح؟': 'You are far from the place you entered, about \$km km away. Are you sure this is the right delivery address?',
   'محفظتي': 'My wallet',
+  'خصم': 'off',
+  'مجاني': 'free',
 };

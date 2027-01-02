@@ -440,7 +440,8 @@ final catalogue = <Product>[
 const plumGradient = LinearGradient(
   begin: Alignment.topRight,
   end: Alignment.bottomLeft,
-  colors: [Color(0xFF7A2E52), plum, Color(0xFF3E1730)],
+  colors: [Color(0xFF9B3A6E), Color(0xFF6E2450), plum, Color(0xFF3E1730)],
+  stops: [0, 0.35, 0.7, 1],
 );
 const goldGradient = LinearGradient(
   begin: Alignment.topRight,
@@ -603,8 +604,8 @@ class GradientButton extends StatelessWidget {
                   ],
                   TrText(
                     label,
-                    style: const TextStyle(
-                      fontFamily: 'ElMessiri',
+                    style: TextStyle(
+                      fontFamily: isEnglish ? null : 'ElMessiri',
                       fontSize: 19,
                       fontWeight: FontWeight.w700,
                       color: Colors.white,
@@ -8727,6 +8728,18 @@ class _ReferralPageState extends State<ReferralPage> {
   );
 }
 
+class _DashedLinePainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()..color = line..strokeWidth = 2;
+    for (double y = 8; y < size.height - 8; y += 12) {
+      canvas.drawLine(Offset(1, y), Offset(1, y + 6), paint);
+    }
+  }
+  @override
+  bool shouldRepaint(CustomPainter oldDelegate) => false;
+}
+
 class CouponsPage extends StatefulWidget {
   const CouponsPage({super.key});
   @override
@@ -8844,96 +8857,92 @@ class _CouponsPageState extends State<CouponsPage> {
         }
       },
       child: Container(
-        margin: const EdgeInsets.only(bottom: 14),
+        margin: const EdgeInsets.only(bottom: 16),
         decoration: BoxDecoration(
-          gradient: active ? plumGradient : null,
-          color: active ? null : const Color(0xFFF3ECE6),
+          color: active ? Colors.white : const Color(0xFFF3ECE6),
           borderRadius: BorderRadius.circular(24),
-          border: Border.all(
-            color: selected ? gold : line,
-            width: selected ? 2.5 : 1,
-          ),
-          boxShadow: const [
-            BoxShadow(
-              color: Color(0x1AB06242),
-              blurRadius: 18,
-              offset: Offset(0, 8),
-            ),
-          ],
+          border: Border.all(color: selected ? gold : line, width: selected ? 2.5 : 1),
+          boxShadow: const [BoxShadow(color: Color(0x1AB06242), blurRadius: 18, offset: Offset(0, 8))],
         ),
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
+        child: IntrinsicHeight(
+          child: Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Row(
-                children: [
-                  Icon(
-                    CouponRules.isBirthdayCode(code)
-                        ? Icons.cake_rounded
-                        : Icons.local_offer_rounded,
-                    color: active ? const Color(0xFFFFE1BE) : muted,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: TrText(
-                      '${r['title'] ?? code}',
-                      style: head(22, active ? Colors.white : muted),
+              Container(
+                width: 104,
+                padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 8),
+                decoration: BoxDecoration(
+                  gradient: active ? plumGradient : null,
+                  color: active ? null : const Color(0xFFE8DDD5),
+                  borderRadius: const BorderRadiusDirectional.horizontal(start: Radius.circular(24)),
+                ),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    TrText(
+                      percent > 0 ? '$percent%' : 'شحن',
+                      style: TextStyle(fontSize: 30, fontWeight: FontWeight.w900, color: active ? Colors.white : muted),
                     ),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 7,
+                    TrText(
+                      percent > 0 ? 'خصم' : 'مجاني',
+                      style: TextStyle(color: active ? const Color(0xFFFFE1BE) : muted, fontWeight: FontWeight.w800),
                     ),
-                    decoration: BoxDecoration(
-                      gradient: active ? goldGradient : null,
-                      color: active ? null : line,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: TrText(
-                      code,
-                      style: TextStyle(
-                        color: active ? Colors.white : muted,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 1,
+                  ],
+                ),
+              ),
+              SizedBox(
+                width: 18,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    CustomPaint(size: const Size(2, double.infinity), painter: _DashedLinePainter()),
+                    const Positioned(top: -10, child: CircleAvatar(radius: 10, backgroundColor: cream)),
+                    const Positioned(bottom: -10, child: CircleAvatar(radius: 10, backgroundColor: cream)),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(6, 18, 18, 18),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(child: TrText('${r['title'] ?? code}', style: head(20, active ? plum : muted))),
+                          if (selected)
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                              decoration: BoxDecoration(gradient: goldGradient, borderRadius: BorderRadius.circular(99)),
+                              child: const Row(mainAxisSize: MainAxisSize.min, children: [
+                                Icon(Icons.check_rounded, size: 14, color: Colors.white),
+                                SizedBox(width: 4),
+                                TrText('مطبّق في سلتك', style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w800)),
+                              ]),
+                            )
+                          else if (!active)
+                            TrText(CouponRules.statusLabel(status), style: const TextStyle(color: terracotta, fontWeight: FontWeight.w800)),
+                        ],
                       ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              TrText(
-                CouponRules.benefitFor(code, percent),
-                style: TextStyle(
-                  fontSize: 16,
-                  color: active ? const Color(0xFFFFE9D6) : muted,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  _chip(
-                    CouponRules.categoryFor(code, '${r['title'] ?? ''}'),
-                    active,
-                  ),
-                  _chip(CouponRules.statusLabel(status), active),
-                  _chip(couponCountdownLabel(r), active),
-                  if (selected) _chip('مطبّق في سلتك', active),
-                ],
-              ),
-              if (active) ...[
-                const SizedBox(height: 10),
-                TrText(
-                  selected ? 'مطبّق، كمّلي طلبك من السلة' : 'اضغطي للتطبيق',
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w800,
-                    color: Color(0xFFFFE1BE),
+                      const SizedBox(height: 6),
+                      TrText(CouponRules.benefitFor(code, percent), style: TextStyle(fontSize: 15, color: active ? ink : muted, height: 1.5)),
+                      const SizedBox(height: 10),
+                      Wrap(spacing: 7, runSpacing: 7, children: [
+                        _chip(code, active),
+                        _chip(couponCountdownLabel(r), active),
+                        _chip(CouponRules.categoryFor(code, '${r['title'] ?? ''}'), active),
+                      ]),
+                      if (active) ...[
+                        const SizedBox(height: 12),
+                        TrText(
+                          selected ? 'مطبّق، كمّلي طلبك من السلة' : 'اضغطي للتطبيق',
+                          style: const TextStyle(fontWeight: FontWeight.w800, color: terracotta, fontSize: 13),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
-              ],
+              ),
             ],
           ),
         ),
@@ -8944,9 +8953,9 @@ class _CouponsPageState extends State<CouponsPage> {
   Widget _chip(String text, bool active) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
     decoration: BoxDecoration(
-      color: active ? const Color(0x33FFFFFF) : Colors.white,
+      color: active ? soft : Colors.white,
       borderRadius: BorderRadius.circular(99),
-      border: Border.all(color: active ? const Color(0x66FFFFFF) : line),
+      border: Border.all(color: line),
     ),
     child: TrText(
       text,
