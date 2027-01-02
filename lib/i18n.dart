@@ -21,7 +21,17 @@ String tr(String source) {
     }
     return out;
   }
-  return source;
+  var out = source;
+  const tokens = {
+    'ريال سعودي': 'SAR', 'ريالاً': 'SAR', 'ريال': 'SAR', 'جنيه': 'SDG',
+    'العدد': 'Qty', 'المقاس': 'Size', 'مقاس': 'Size', 'اللون': 'Color',
+    'المجموع': 'Total', 'طلب رقم': 'Order #', 'بانتظار تأكيد الدفع': 'Waiting for payment confirmation',
+    'تم تأكيد الدفع': 'Payment confirmed', 'تم التسليم': 'Delivered',
+    'عضوة قُمرية': 'Gomriya member', 'برونزية': 'Bronze', 'فضية': 'Silver',
+    'ذهبية': 'Gold', 'قُمرية': 'Gomriya', '،': ',',
+  };
+  tokens.forEach((k, v) => out = out.replaceAll(k, v));
+  return out;
 }
 
 final _templateTranslations = _buildTemplates();
@@ -428,7 +438,7 @@ const enTranslations = <String, String>{
   'رقم تلفون صحيح بمفتاح الدولة': 'A valid phone number with country code',
   'رومبر بيبي محبوك': 'Knitted baby romper',
   'ساعة وسوار ذهبي': 'Gold watch and bracelet',
-  'ستكسبين 100 نقطة بعد تأكيد دفع الطلب': 'You\'ll earn 100 points once your order payment is confirmed',
+  'بتكسبي 100 نقطة بعد تأكيد دفع الطلب': 'You\'ll earn 100 points once your order payment is confirmed',
   'سعر نهائي ثابت، لا يتغير بعد الدفع': 'A fixed final price — it won\'t change after payment',
   'سعر نهائي واضح قبل الدفع وما بيتغير بعدو، تأكيد مكتوب لطلبك، وتحديثات صادقة عن حالة الشحنة. لو حصل أي تأخير أو مشكلة، الدعم الفني بيرد عليك وبيتابع معاك لحد ما تتحل.': 'A clear final price before you pay that doesn\'t change afterwards, written confirmation of your order, and honest updates on your shipment\'s status. If there\'s any delay or problem, our support team will reply to you and follow up with you until it\'s resolved.',
   'سلة التسوق': 'Shopping cart',
@@ -773,3 +783,13 @@ const enTranslations = <String, String>{
   'خصم': 'off',
   'مجاني': 'free',
 };
+
+/// Product titles fetched in Arabic have no stored English twin; in
+/// English mode show a clean generic label instead of Arabic leftovers.
+String productTitle(String name) {
+  if (!isEnglish) return name;
+  final t = tr(name);
+  if (!RegExp(r'[\u0600-\u06FF]').hasMatch(t)) return t;
+  final latin = RegExp(r'[A-Za-z][A-Za-z ]{2,}').firstMatch(name)?.group(0)?.trim();
+  return (latin != null && latin.length > 3) ? '$latin item' : 'SHEIN item';
+}

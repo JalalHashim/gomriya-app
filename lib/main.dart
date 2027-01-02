@@ -605,7 +605,7 @@ class GradientButton extends StatelessWidget {
                   TrText(
                     label,
                     style: TextStyle(
-                      fontFamily: isEnglish ? null : 'ElMessiri',
+                      fontFamily: isEnglish ? 'Jakarta' : 'Cairo',
                       fontSize: 19,
                       fontWeight: FontWeight.w700,
                       color: Colors.white,
@@ -1027,7 +1027,7 @@ class ProductCard extends StatelessWidget {
                           borderRadius: BorderRadius.circular(99),
                         ),
                         child: TrText(
-                          'خصم ${p.discountPct}%',
+                          '-${p.discountPct}%',
                           style: const TextStyle(
                             color: Colors.white,
                             fontSize: 12,
@@ -1148,7 +1148,7 @@ class ProductCard extends StatelessWidget {
                       children: [
                         Flexible(
                           child: TrText(
-                            '${fmtSar(p.priceSar)} ريال سعودي',
+                            '${fmtSar(p.priceSar)} SAR',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
@@ -1892,6 +1892,22 @@ class Store extends ChangeNotifier {
     }
   }
 
+  /// One coupon per order: auto-apply the best eligible one.
+  Future<void> applyBestCoupon() async {
+    if (cart.isEmpty) return;
+    final rows = await fetchCoupons();
+    String? best; var bestVal = -1.0;
+    for (final r in rows) {
+      if (CouponRules.statusFor(r) != 'active') continue;
+      final code = '${r['code']}';
+      if (CouponRules.cartError(code, cartSar) != null) continue;
+      if (!CouponRules.isEligible(r, tierIndex: tierIndex)) continue;
+      final val = code == 'FREE300' ? shipSar : PointsRules.couponDiscountSar(code, cartSar, CouponRules.percentForCode(code));
+      if (val > bestVal) { bestVal = val; best = code; }
+    }
+    if (best != null && coupon != best) { coupon = best; await save(); }
+  }
+
   /// Validate against DB: exists for this customer, unused, unexpired.
   /// Birthday codes additionally require a registered DOB in-window.
   Future<String?> validateCoupon(String code) async {
@@ -2005,7 +2021,7 @@ class Store extends ChangeNotifier {
         await client.from('coupons').insert({
           'user_id': uid,
           'code': PointsRules.redeemCode,
-          'title': 'نقاطك: خصم 10% حتى 50 ريالاً',
+          'title': 'نقاطك: خصم 10% حتى 50 SAR',
           'percent': PointsRules.redeemPercent,
           'expires_at': DateTime.now()
               .add(const Duration(hours: CouponRules.maxExpiryHours))
@@ -2015,7 +2031,7 @@ class Store extends ChangeNotifier {
     } catch (_) {}
     await _recordPoints(
       -PointsRules.redeemPoints,
-      'استبدال 500 نقطة بكوبون PTS10 (خصم 10% حتى 50 ريالاً)',
+      'استبدال 500 نقطة بكوبون PTS10 (خصم 10% حتى 50 SAR)',
     );
     notifyListeners();
     return null;
@@ -2417,7 +2433,7 @@ class GomriyaApp extends StatelessWidget {
       ],
       theme: ThemeData(
         useMaterial3: true,
-        fontFamily: lang == 'en' ? null : 'PlexArabic',
+        fontFamily: lang == 'en' ? 'Jakarta' : 'Cairo',
         scaffoldBackgroundColor: cream,
         colorScheme: ColorScheme.fromSeed(
           seedColor: plum,
@@ -2460,7 +2476,7 @@ class GomriyaApp extends StatelessWidget {
               borderRadius: BorderRadius.circular(18),
             ),
             textStyle: TextStyle(
-              fontFamily: lang == 'en' ? null : 'ElMessiri',
+              fontFamily: lang == 'en' ? 'Jakarta' : 'Cairo',
               fontSize: 19,
               fontWeight: FontWeight.w700,
             ),
@@ -2474,7 +2490,7 @@ class GomriyaApp extends StatelessWidget {
 }
 
 TextStyle head(double s, [Color c = ink]) => TextStyle(
-  fontFamily: isEnglish ? null : 'ElMessiri',
+  fontFamily: isEnglish ? 'Jakarta' : 'Cairo',
   fontSize: s,
   fontWeight: FontWeight.w700,
   color: c,
@@ -3682,7 +3698,7 @@ class CategoryPage extends StatelessWidget {
                           child: Container(
                             padding: const EdgeInsets.all(16),
                             decoration: BoxDecoration(
-                              gradient: plumGradient,
+                              gradient: tierGradients[tier.index],
                               borderRadius: BorderRadius.circular(24),
                             ),
                             child: Column(
@@ -3982,14 +3998,19 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _welcomePopup() async {
     final prefs = await SharedPreferences.getInstance();
-    final today = 'wheel-$_daySeed';
-    if (prefs.getString('wheelShown') == today || !mounted) return;
-    await prefs.setString('wheelShown', today);
+    final nextAt = prefs.getInt('surpriseNextAt') ?? 0;
+    final isFirst = prefs.getBool('surpriseSeen') != true;
+    if (!isFirst && DateTime.now().millisecondsSinceEpoch < nextAt) return;
+    await prefs.setBool('surpriseSeen', true);
+    final gapDays = 2 + (DateTime.now().microsecondsSinceEpoch % 4); // irregular 2-5 days
+    await prefs.setInt('surpriseNextAt', DateTime.now().add(Duration(days: gapDays)).millisecondsSinceEpoch);
+    final shownCount = (prefs.getInt('surpriseCount') ?? 0) + 1;
+    await prefs.setInt('surpriseCount', shownCount);
     if (!mounted) return;
     var spinning = false;
     String? result;
     final firstName = store.name.trim().split(' ').first;
-    final surprise = ['wheel', 'box', 'scratch', 'flash'][_daySeed % 4];
+    final surprise = ['wheel', 'box', 'scratch', 'flash'][(shownCount + _daySeed) % 4];
     final surpriseTitle = switch (surprise) {
       'box' => firstName.isEmpty ? 'صندوق مفاجأة ليك' : 'صندوق مفاجأة ليك يا $firstName',
       'scratch' =>
@@ -4069,8 +4090,32 @@ class _HomePageState extends State<HomePage> {
                               ? 'حظك بكرة أحلى، العجلة بترجع كل يوم.'
                               : 'مبروك! ربحتي كوبون $result وطبقناه على سلتك.',
                           textAlign: TextAlign.center,
-                          style: const TextStyle(color: Colors.white, height: 1.6, fontSize: 16),
+                          style: const TextStyle(color: Colors.white, height: 1.6, fontSize: 16, fontWeight: FontWeight.w700, shadows: [Shadow(color: Color(0x99000000), blurRadius: 6)]),
                         ),
+                        if (result == null && surprise != 'wheel') ...[
+                          const SizedBox(height: 16),
+                          Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                            for (var i = 0; i < 3; i++) Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 6),
+                              child: Pressable(
+                                onTap: () async {
+                                  if (spinning) return;
+                                  setDlg(() => spinning = true);
+                                  final r = await store.spinWheel();
+                                  await Future.delayed(const Duration(milliseconds: 1200));
+                                  if (ctx.mounted) setDlg(() { spinning = false; result = r; });
+                                },
+                                child: Container(
+                                  width: 64, height: 64,
+                                  decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(18), boxShadow: const [BoxShadow(color: Color(0x33000000), blurRadius: 10, offset: Offset(0, 5))]),
+                                  child: Icon(surpriseIcon, color: plum, size: 30),
+                                ),
+                              ),
+                            ),
+                          ]),
+                          const SizedBox(height: 8),
+                          const TrText('اختاري واحدة', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800)),
+                        ],
                         const SizedBox(height: 22),
                         if (result == null)
                           GradientButton(
@@ -4438,7 +4483,7 @@ class _HomePageState extends State<HomePage> {
                     Pressable(
                       onTap: () => store.setLanguage(isEnglish ? 'ar' : 'en'),
                       child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                         decoration: BoxDecoration(
                           color: Colors.white,
                           borderRadius: BorderRadius.circular(99),
@@ -4454,39 +4499,13 @@ class _HomePageState extends State<HomePage> {
                     Pressable(
                       onTap: _openSearch,
                       child: Container(
-                        padding: const EdgeInsets.all(11),
+                        padding: const EdgeInsets.all(8),
                         decoration: BoxDecoration(
                           color: Colors.white,
                           shape: BoxShape.circle,
                           border: Border.all(color: line),
                         ),
-                        child: const Icon(Icons.search_rounded, color: plum),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Pressable(
-                      onTap: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(builder: (_) => const CouponsPage()),
-                      ),
-                      child: Container(
-                        padding: const EdgeInsets.all(11),
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: line),
-                          boxShadow: const [
-                            BoxShadow(
-                              color: Color(0x14B06242),
-                              blurRadius: 12,
-                              offset: Offset(0, 5),
-                            ),
-                          ],
-                        ),
-                        child: const Icon(
-                          Icons.local_offer_rounded,
-                          color: plum,
-                        ),
+                        child: const Icon(Icons.search_rounded, color: plum, size: 19),
                       ),
                     ),
                   ],
@@ -4548,7 +4567,7 @@ class _HomePageState extends State<HomePage> {
                               children: [
                                 TrText(
                                   'الصقي رابط قطعتك من شي إن',
-                                  style: head(25, Colors.white),
+                                  style: head(21, Colors.white),
                                 ),
                                 const TrText(
                                   'ونجيبها ليك بسعرها بعد الخصم، لحد بابك',
@@ -5073,7 +5092,7 @@ class _ProductPageState extends State<ProductPage> {
                           borderRadius: BorderRadius.circular(99),
                         ),
                         child: TrText(
-                          'خصم ${p.discountPct}% اليوم',
+                          '-${p.discountPct}% اليوم',
                           style: const TextStyle(
                             color: Colors.white,
                             fontWeight: FontWeight.w800,
@@ -5160,7 +5179,7 @@ class _ProductPageState extends State<ProductPage> {
                       textBaseline: TextBaseline.alphabetic,
                       children: [
                         TrText(
-                          '${fmtSar(p.priceSar)} ريال سعودي',
+                          '${fmtSar(p.priceSar)} SAR',
                           style: const TextStyle(
                             fontSize: 30,
                             fontWeight: FontWeight.w800,
@@ -5170,7 +5189,7 @@ class _ProductPageState extends State<ProductPage> {
                         if (p.oldPriceSar != null) ...[
                           const SizedBox(width: 10),
                           TrText(
-                            '${fmtSar(p.oldPriceSar!)} ريال سعودي',
+                            '${fmtSar(p.oldPriceSar!)} SAR',
                             style: const TextStyle(
                               fontSize: 17,
                               color: muted,
@@ -5188,7 +5207,7 @@ class _ProductPageState extends State<ProductPage> {
                               borderRadius: BorderRadius.circular(99),
                             ),
                             child: TrText(
-                              'خصم ${p.discountPct}%',
+                              '-${p.discountPct}%',
                               style: const TextStyle(
                                 color: Colors.white,
                                 fontSize: 12.5,
@@ -5488,7 +5507,7 @@ class _ProductPageState extends State<ProductPage> {
                       AnimatedSwitcher(
                         duration: const Duration(milliseconds: 240),
                         child: TrText(
-                          '${fmtSar(p.priceSar * qty)} ريال سعودي',
+                          '${fmtSar(p.priceSar * qty)} SAR',
                           key: ValueKey(qty),
                           style: const TextStyle(
                             fontSize: 22,
@@ -5565,7 +5584,11 @@ class CartPage extends StatefulWidget {
 }
 
 class _CartPageState extends State<CartPage> {
-  final couponC = TextEditingController();
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => store.applyBestCoupon());
+  }
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
@@ -5608,12 +5631,12 @@ class _CartPageState extends State<CartPage> {
                                 ),
                         ),
                         title: TrText(
-                          '${store.cart[i]['name']}، مقاس ${store.cart[i]['size']}${'${store.cart[i]['color'] ?? ''}'.isNotEmpty ? '، اللون ${store.cart[i]['color']}' : ''}',
+                          '${productTitle('${store.cart[i]['name']}')}، مقاس ${store.cart[i]['size']}${'${store.cart[i]['color'] ?? ''}'.isNotEmpty ? '، اللون ${store.cart[i]['color']}' : ''}',
                           style: const TextStyle(fontWeight: FontWeight.w700),
                         ),
                         subtitle: Row(
                           children: [
-                            TrText('${fmtSar(store.cart[i]['priceSar'] as num)} ريال سعودي'),
+                            TrText('${fmtSar(store.cart[i]['priceSar'] as num)} SAR'),
                             const SizedBox(width: 10),
                             Pressable(
                               onTap: () {
@@ -5677,50 +5700,26 @@ class _CartPageState extends State<CartPage> {
                       ),
                     ),
                   const SizedBox(height: 16),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: couponC,
-                          decoration: InputDecoration(
-                            hintText: tr('كود الكوبون'),
-                            prefixIcon: Icon(
-                              Icons.local_offer_outlined,
-                              color: plum,
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      FilledButton(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: terracotta,
-                        ),
-                        onPressed: () async {
-                          final c = couponC.text.trim().toUpperCase();
-                          final err = await store.validateCoupon(c);
-                          if (!context.mounted) return;
-                          if (err == null) {
-                            store.coupon = c;
-                            store.save();
-                            snack(
-                              context,
-                              c == 'FREE300'
-                                  ? 'طُبّق الشحن المجاني'
-                                  : 'طُبّق خصم الكوبون على قطعتك',
-                            );
-                          } else {
-                            snack(context, err);
-                          }
-                        },
-                        child: const TrText('تطبيق'),
-                      ),
-                    ],
+                  Pressable(
+                    onTap: () async {
+                      final code = await Navigator.push<String>(context, MaterialPageRoute(builder: (_) => const CouponsPage(pickMode: true)));
+                      if (code != null && context.mounted) snack(context, 'طُبّق كوبون $code على سلتك');
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(16), border: Border.all(color: line)),
+                      child: Row(children: [
+                        const Icon(Icons.local_offer_outlined, color: plum, size: 20),
+                        const SizedBox(width: 10),
+                        Expanded(child: TrText(store.coupon == null ? 'اختاري كوبون من كوبوناتي' : 'الكوبون المطبق: ${store.coupon} — اضغطي للتبديل', style: const TextStyle(fontWeight: FontWeight.w700, color: plum))),
+                        Icon(isEnglish ? Icons.chevron_right : Icons.chevron_left, color: muted),
+                      ]),
+                    ),
                   ),
                   const SizedBox(height: 18),
-                  _row('قيمة القطع', '${fmtSar(store.cartSar)} ريال سعودي'),
-                  _row('الشحن والتوصيل', '${fmtSar(store.shipSar)} ريال سعودي'),
-                  _row('رسوم الخدمة', '${fmtSar(store.serviceSar)} ريال سعودي'),
+                  _row('قيمة القطع', '${fmtSar(store.cartSar)} SAR'),
+                  _row('الشحن والتوصيل', '${fmtSar(store.shipSar)} SAR'),
+                  _row('رسوم الخدمة', '${fmtSar(store.serviceSar)} SAR'),
                   if (store.coupon != null)
                     Row(
                       children: [
@@ -5745,7 +5744,7 @@ class _CartPageState extends State<CartPage> {
                   if (store.discountSar > 0)
                     _row(
                       'خصم الكوبون',
-                      '- ${fmtSar(store.discountSar)} ريال سعودي',
+                      '- ${fmtSar(store.discountSar)} SAR',
                       color: terracotta,
                     ),
                   const Divider(height: 32),
@@ -5760,7 +5759,7 @@ class _CartPageState extends State<CartPage> {
                         ),
                       ),
                       TrText(
-                        '${fmtSar(store.totalSar)} ريال سعودي\n${fmt(store.totalSdg)} جنيه',
+                        '${fmtSar(store.totalSar)} SAR\n${fmt(store.totalSdg)} SDG',
                         textAlign: TextAlign.left,
                         style: const TextStyle(
                           fontSize: 21,
@@ -5777,7 +5776,7 @@ class _CartPageState extends State<CartPage> {
                     style: TextStyle(color: muted),
                   ),
                   TrText(
-                    'ستكسبين 100 نقطة بعد تأكيد دفع الطلب',
+                    'بتكسبي 100 نقطة بعد تأكيد دفع الطلب',
                     style: const TextStyle(
                       color: terracotta,
                       fontWeight: FontWeight.w700,
@@ -6002,7 +6001,7 @@ class _PaymentPageState extends State<PaymentPage> {
                       ),
                       const SizedBox(height: 6),
                       TrText(
-                        '${fmtSar(store.totalSar)} ريال سعودي = ${fmt(store.totalSdg)} جنيه',
+                        '${fmtSar(store.totalSar)} SAR = ${fmt(store.totalSdg)} SDG',
                         textAlign: TextAlign.center,
                         style: const TextStyle(
                           color: Colors.white,
@@ -6120,7 +6119,7 @@ class _PaymentPageState extends State<PaymentPage> {
                   TrText('تم تحميل الصورة', style: head(19, plum)),
                   const SizedBox(height: 8),
                   TrText(
-                    'المبلغ: ${ocr!['bankak_amount'] == null ? 'غير واضح' : '${fmt(ocr!['bankak_amount'] as num)} جنيه'}',
+                    'المبلغ: ${ocr!['bankak_amount'] == null ? 'غير واضح' : '${fmt(ocr!['bankak_amount'] as num)} SDG'}',
                   ),
                   TrText(
                     'رقم العملية: ${'${ocr!['bankak_trx_id']}'.isEmpty ? 'غير واضح' : ocr!['bankak_trx_id']}',
@@ -6138,7 +6137,7 @@ class _PaymentPageState extends State<PaymentPage> {
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: TrText(
-                        'انتبهي: مبلغ الإشعار مختلف عن المبلغ المستحق ${fmt(store.totalSdg)} جنيه. تأكدي قبل تأكيد الطلب.',
+                        'انتبهي: مبلغ الإشعار مختلف عن المبلغ المستحق ${fmt(store.totalSdg)} SDG. تأكدي قبل تأكيد الطلب.',
                         style: const TextStyle(
                           color: Color(0xFFB3261E),
                           fontWeight: FontWeight.w700,
@@ -6350,7 +6349,7 @@ class OrderDetailPage extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           TrText(
-            'المجموع: ${fmt((order['totalSdg'] as num?) ?? 0)} جنيه',
+            'المجموع: ${fmt((order['totalSdg'] as num?) ?? 0)} SDG',
             style: const TextStyle(color: muted),
           ),
           const SizedBox(height: 18),
@@ -6405,10 +6404,10 @@ class OrderDetailPage extends StatelessWidget {
                       },
                     ),
                     const SizedBox(height: 14),
-                    TrText('${it['name']}', style: head(19, plum)),
+                    TrText(productTitle('${it['name']}'), style: head(19, plum)),
                     const SizedBox(height: 6),
                     TrText(
-                      'المقاس ${it['size']}${'${it['color'] ?? ''}'.isNotEmpty ? ' · اللون ${it['color']}' : ''} · العدد ${it['qty']} · ${fmt((it['priceSar'] as num?) ?? 0)} ريالاً',
+                      'المقاس ${it['size']}${'${it['color'] ?? ''}'.isNotEmpty ? ' · اللون ${it['color']}' : ''} · العدد ${it['qty']} · ${fmt((it['priceSar'] as num?) ?? 0)} SAR',
                       style: const TextStyle(color: muted),
                     ),
                   ],
@@ -6594,7 +6593,7 @@ class _OrdersPageState extends State<OrdersPage> {
                                               CrossAxisAlignment.start,
                                           children: [
                                             TrText(
-                                              '${it['name'] ?? ''}',
+                                              productTitle('${it['name'] ?? ''}'),
                                               style: const TextStyle(
                                                 fontWeight: FontWeight.w800,
                                                 height: 1.4,
@@ -6615,7 +6614,7 @@ class _OrdersPageState extends State<OrdersPage> {
                                                 if (((it['priceSar'] as num?) ??
                                                         0) >
                                                     0)
-                                                  '${fmt((it['priceSar'] as num))} ريالاً',
+                                                  '${fmt((it['priceSar'] as num))} SAR',
                                               ].join(' · '),
                                               style: const TextStyle(
                                                 color: muted,
@@ -6633,7 +6632,7 @@ class _OrdersPageState extends State<OrdersPage> {
                                 children: [
                                   Expanded(
                                     child: TrText(
-                                      'المجموع ${fmt((o['totalSdg'] as num?) ?? 0)} جنيه',
+                                      'المجموع ${fmt((o['totalSdg'] as num?) ?? 0)} SDG',
                                       style: const TextStyle(
                                         fontWeight: FontWeight.w800,
                                         color: plum,
@@ -6750,6 +6749,14 @@ class _OrdersPageState extends State<OrdersPage> {
   }
 }
 
+const tierGradients = [
+  LinearGradient(colors: [Color(0xFF8A5A3B), Color(0xFFB07B4F)]),
+  LinearGradient(colors: [Color(0xFF6E7B8B), Color(0xFF9AA7B5)]),
+  LinearGradient(colors: [Color(0xFF9A6B14), Color(0xFFD9A83C)]),
+  LinearGradient(colors: [Color(0xFF5C2440), Color(0xFF8E2A6B), Color(0xFFC4964A)]),
+];
+const tierIcons = [Icons.eco_rounded, Icons.water_drop_rounded, Icons.star_rounded, Icons.workspace_premium_rounded];
+
 class AccountPage extends StatelessWidget {
   const AccountPage({super.key});
   @override
@@ -6825,14 +6832,15 @@ class AccountPage extends StatelessWidget {
                                 color: const Color(0x33FFFFFF),
                                 borderRadius: BorderRadius.circular(99),
                               ),
-                              child: TrText(
-                                'عضويتك ${tier.name}',
-                                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 13),
-                              ),
+                              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                                Icon(tierIcons[tier.index], color: const Color(0xFFFFE1BE), size: 15),
+                                const SizedBox(width: 5),
+                                TrText('عضويتك ${tier.name}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 13)),
+                              ]),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 20),
+                        const SizedBox(height: 14),
                         Row(
                           children: [
                             Expanded(child: _walletStat('${fmt(store.points)}', 'نقاطي')),
@@ -6846,7 +6854,7 @@ class AccountPage extends StatelessWidget {
                                 },
                               ),
                             ),
-                            Expanded(child: _walletStat('${store.orders.length}', 'طلباتي')),
+                            Expanded(child: _walletStat('${store.qualifyingOrders}', 'طلبات مؤكدة')),
                           ],
                         ),
                         const SizedBox(height: 20),
@@ -7545,6 +7553,8 @@ class _AddressPageState extends State<AddressPage> {
   LatLng? gpsPoint;
   GeoAddress gpsAddress = const GeoAddress();
   final _autoFilled = <String, String>{};
+  Timer? _geoDebounce;
+  bool _geoBusy = false;
 
   void _fillIfUntouched(TextEditingController c, String key, String value) {
     if (value.trim().isEmpty) return;
@@ -7554,25 +7564,51 @@ class _AddressPageState extends State<AddressPage> {
     }
   }
 
-  Future<void> _reverseGeocode(LatLng p) async {
+  void _scheduleReverseGeocode(LatLng p) {
+    _geoDebounce?.cancel();
+    _geoDebounce = Timer(const Duration(milliseconds: 700), () => _reverseGeocode(p));
+  }
+
+  Future<GeoAddress> _fetchGeo(Uri uri, GeoAddress Function(Object?) parse) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
     try {
-      final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
-      final uri = Uri.parse(
-          'https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${p.latitude}&lon=${p.longitude}&zoom=18&accept-language=${isEnglish ? 'en' : 'ar'}');
       final req = await client.getUrl(uri);
-      req.headers.set('User-Agent',
-          'Gomriya/1.0 (com.jalal.gomriya; contact: lazhaas@gmail.com)');
+      req.headers.set('User-Agent', 'Gomriya/1.0 (com.jalal.gomriya; contact: lazhaas@gmail.com)');
+      req.headers.set('Accept', 'application/json');
       final res = await req.close().timeout(const Duration(seconds: 10));
       final body = await res.transform(utf8.decoder).join();
-      client.close();
-      final geo = parseNominatim(jsonDecode(body));
+      if (res.statusCode != 200) return const GeoAddress();
+      return parse(jsonDecode(body));
+    } finally { client.close(); }
+  }
+
+  Future<void> _reverseGeocode(LatLng p, {bool force = false}) async {
+    if (_geoBusy) { _scheduleReverseGeocode(p); return; }
+    _geoBusy = true;
+    try {
+      final lang = isEnglish ? 'en' : 'ar';
+      var geo = const GeoAddress();
+      try {
+        geo = await _fetchGeo(Uri.parse('https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${p.latitude}&lon=${p.longitude}&zoom=18&addressdetails=1&accept-language=$lang'), parseNominatim);
+      } catch (_) {}
+      if (geo.city.isEmpty || geo.district.isEmpty || geo.street.isEmpty) {
+        try {
+          final alt = await _fetchGeo(Uri.parse('https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${p.latitude}&longitude=${p.longitude}&localityLanguage=$lang'), parseBigDataCloud);
+          geo = GeoAddress(city: geo.city.isNotEmpty ? geo.city : alt.city, district: geo.district.isNotEmpty ? geo.district : alt.district, street: geo.street.isNotEmpty ? geo.street : alt.street, country: geo.country.isNotEmpty ? geo.country : alt.country);
+        } catch (_) {}
+      }
       if (!mounted || geo.isEmpty) return;
       gpsAddress = geo;
-      _fillIfUntouched(cityC, 'city', geo.city);
-      _fillIfUntouched(districtC, 'district', geo.district);
-      _fillIfUntouched(streetC, 'street', geo.street);
+      if (force) {
+        void setF(TextEditingController c, String k, String v) { if (v.trim().isEmpty) return; c.text = v.trim(); _autoFilled[k] = c.text; }
+        setF(cityC, 'city', geo.city); setF(districtC, 'district', geo.district); setF(streetC, 'street', geo.street);
+      } else {
+        _fillIfUntouched(cityC, 'city', geo.city);
+        _fillIfUntouched(districtC, 'district', geo.district);
+        _fillIfUntouched(streetC, 'street', geo.street);
+      }
       setState(() {});
-    } catch (_) {}
+    } catch (_) {} finally { _geoBusy = false; }
   }
   double zoom = 15;
   int tileIndex = 0;
@@ -7617,6 +7653,7 @@ class _AddressPageState extends State<AddressPage> {
     districtC.dispose();
     streetC.dispose();
     landmarkC.dispose();
+    _geoDebounce?.cancel();
     try {
       mapC.dispose();
     } catch (_) {}
@@ -7684,7 +7721,7 @@ class _AddressPageState extends State<AddressPage> {
       }
       pin = LatLng(pos.latitude, pos.longitude);
       gpsPoint = pin;
-      unawaited(_reverseGeocode(pin));
+      unawaited(_reverseGeocode(pin, force: true));
       zoom = 17;
       if (_useAppleMap) {
         appleMapC.move(pin.latitude, pin.longitude, zoom);
@@ -7697,7 +7734,7 @@ class _AddressPageState extends State<AddressPage> {
       if (!auto) {
         snack(
           context,
-          'لقينا موقعك، عدّلي الدبوس لو محتاج، واكتبي التفاصيل تحت',
+          'لقينا موقعك وكتبنا عنوانك تحت، عدّليه لو محتاج',
         );
       }
     } catch (_) {
@@ -7747,7 +7784,7 @@ class _AddressPageState extends State<AddressPage> {
                         lat: pin.latitude,
                         lng: pin.longitude,
                         zoom: zoom,
-                        onCenterChanged: (la, ln) => pin = LatLng(la, ln),
+                        onCenterChanged: (la, ln) { pin = LatLng(la, ln); _scheduleReverseGeocode(pin); },
                       ),
                     )
                   else
@@ -7767,6 +7804,7 @@ class _AddressPageState extends State<AddressPage> {
                       ),
                       onPositionChanged: (camera, hasGesture) {
                         pin = camera.center;
+                        if (hasGesture) _scheduleReverseGeocode(pin);
                         if ((camera.zoom - zoom).abs() > 0.01 && mounted) {
                           setState(() => zoom = camera.zoom);
                         }
@@ -8510,7 +8548,7 @@ class PointsPage extends StatelessWidget {
           info(
             'تستبدليها كيف؟',
             Icons.local_offer_rounded,
-            'كل 500 نقطة = كوبون خصم 10% على قيمة القطع، بحد أقصى 50 ريالاً.\n'
+            'كل 500 نقطة = كوبون خصم 10% على قيمة القطع، بحد أقصى 50 SAR.\n'
                 'عضويتك ما بتنزل لما تستبدلي نقاطك.',
           ),
           const SizedBox(height: 12),
@@ -8592,7 +8630,7 @@ class _ReferralPageState extends State<ReferralPage> {
                 ),
                 const SizedBox(height: 8),
                 const TrText(
-                  'صديقتك بتاخد كوبون خصم 10% أول ما تسجل بكودك، وإنتي بتاخدي 100 نقطة بعد أول طلب مؤكد ومدفوع ليها. ولو 5 صديقات طلبوا بيوصلك كوبون 20% (بحد أقصى 60 ريالاً)، و10 صديقات كوبون 25% (بحد أقصى 80 ريالاً).',
+                  'صديقتك بتاخد كوبون خصم 10% أول ما تسجل بكودك، وإنتي بتاخدي 100 نقطة بعد أول طلب مؤكد ومدفوع ليها. ولو 5 صديقات طلبوا بيوصلك كوبون 20% (بحد أقصى 60 SAR)، و10 صديقات كوبون 25% (بحد أقصى 80 SAR).',
                   style: TextStyle(color: Color(0xFFF3D9E4), height: 1.7),
                 ),
                 const SizedBox(height: 18),
@@ -8741,7 +8779,8 @@ class _DashedLinePainter extends CustomPainter {
 }
 
 class CouponsPage extends StatefulWidget {
-  const CouponsPage({super.key});
+  const CouponsPage({super.key, this.pickMode = false});
+  final bool pickMode;
   @override
   State<CouponsPage> createState() => _CouponsPageState();
 }
@@ -8801,26 +8840,7 @@ class _CouponsPageState extends State<CouponsPage> {
           padding: const EdgeInsets.only(top: 8, bottom: 12),
           child: TrText('$title (${list.length})', style: head(21, plum)),
         ),
-        for (final cat in cats) ...[
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Row(
-              children: [
-                const Icon(Icons.label_outline, size: 17, color: terracotta),
-                const SizedBox(width: 6),
-                TrText(
-                  cat,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w800,
-                    color: terracotta,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          for (final r in byCat[cat]!) _card(r),
-          const SizedBox(height: 6),
-        ],
+        for (final cat in cats) for (final r in byCat[cat]!) _card(r),
       ],
     );
   }
@@ -8851,10 +8871,9 @@ class _CouponsPageState extends State<CouponsPage> {
         }
         store.coupon = code;
         await store.save();
+        if (widget.pickMode && context.mounted) { Navigator.pop(context, code); return; }
         if (mounted) setState(() {});
-        if (context.mounted) {
-          snack(context, 'طُبّق كوبون $code، يظهر في سلتك');
-        }
+        if (context.mounted) snack(context, 'طُبّق كوبون $code، يظهر في سلتك');
       },
       child: Container(
         margin: const EdgeInsets.only(bottom: 16),
@@ -8927,11 +8946,7 @@ class _CouponsPageState extends State<CouponsPage> {
                       const SizedBox(height: 6),
                       TrText(CouponRules.benefitFor(code, percent), style: TextStyle(fontSize: 15, color: active ? ink : muted, height: 1.5)),
                       const SizedBox(height: 10),
-                      Wrap(spacing: 7, runSpacing: 7, children: [
-                        _chip(code, active),
-                        _chip(couponCountdownLabel(r), active),
-                        _chip(CouponRules.categoryFor(code, '${r['title'] ?? ''}'), active),
-                      ]),
+                      if (active) TrText(couponCountdownLabel(r), style: const TextStyle(color: muted, fontSize: 12.5, fontWeight: FontWeight.w700)),
                       if (active) ...[
                         const SizedBox(height: 12),
                         TrText(
@@ -9021,7 +9036,7 @@ class _CouponsPageState extends State<CouponsPage> {
                         style: head(19, plum),
                       ),
                       subtitle: TrText(
-                        'عندك ${fmt(store.points)} نقطة. كل 500 نقطة = خصم 10% بحد أقصى 50 ريالاً',
+                        'عندك ${fmt(store.points)} نقطة. كل 500 نقطة = خصم 10% بحد أقصى 50 SAR',
                       ),
                       trailing: FilledButton(
                         style: FilledButton.styleFrom(backgroundColor: plum),
@@ -9036,7 +9051,7 @@ class _CouponsPageState extends State<CouponsPage> {
                           if (context.mounted) {
                             snack(
                               context,
-                              err ?? 'تم الاستبدال، كوبون PTS10 جاهز في سلتك (10% حتى 50 ريالاً)',
+                              err ?? 'تم الاستبدال، كوبون PTS10 جاهز في سلتك (10% حتى 50 SAR)',
                             );
                           }
                         },

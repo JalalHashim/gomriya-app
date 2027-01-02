@@ -75,3 +75,33 @@ String? farAddressWarning({
   }
   return null;
 }
+
+/// Parse BigDataCloud free reverse-geocode (no key) as fallback.
+GeoAddress parseBigDataCloud(Object? json) {
+  if (json is! Map) return const GeoAddress();
+  String g(String k) => '${json[k] ?? ''}'.trim();
+  var district = '', street = '';
+  final info = json['localityInfo'];
+  if (info is Map) {
+    for (final key in ['administrative', 'informative']) {
+      final list = info[key];
+      if (list is List) {
+        for (final e in list) {
+          if (e is Map) {
+            final name = '${e['name'] ?? ''}'.trim();
+            final desc = '${e['description'] ?? ''}'.toLowerCase();
+            if (name.isEmpty) continue;
+            if (district.isEmpty && (desc.contains('suburb') || desc.contains('neighbourhood') || desc.contains('district') || desc.contains('quarter'))) district = name;
+            if (street.isEmpty && (desc.contains('road') || desc.contains('street'))) street = name;
+          }
+        }
+      }
+    }
+  }
+  return GeoAddress(
+    city: g('city').isNotEmpty ? g('city') : g('locality'),
+    district: district.isNotEmpty ? district : g('locality'),
+    street: street,
+    country: g('countryName'),
+  );
+}
