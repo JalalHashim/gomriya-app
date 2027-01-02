@@ -1,0 +1,77 @@
+import 'dart:math' as math;
+
+/// Pure address helpers: reverse-geocode parsing + distance warning.
+class GeoAddress {
+  const GeoAddress({this.city = '', this.district = '', this.street = '', this.country = ''});
+  final String city, district, street, country;
+  bool get isEmpty => city.isEmpty && district.isEmpty && street.isEmpty;
+}
+
+/// Parse a Nominatim reverse response (free, no key).
+GeoAddress parseNominatim(Object? json) {
+  if (json is! Map) return const GeoAddress();
+  final a = json['address'];
+  if (a is! Map) return const GeoAddress();
+  String g(List<String> ks) {
+    for (final k in ks) {
+      final v = '${a[k] ?? ''}'.trim();
+      if (v.isNotEmpty) return v;
+    }
+    return '';
+  }
+
+  final road = g(['road', 'pedestrian', 'path']);
+  final house = g(['house_number']);
+  return GeoAddress(
+    city: g(['city', 'town', 'village', 'municipality', 'county', 'state']),
+    district: g(['suburb', 'neighbourhood', 'quarter', 'city_district', 'district']),
+    street: [road, house].where((e) => e.isNotEmpty).join(' '),
+    country: g(['country']),
+  );
+}
+
+double distanceKm(double la1, double ln1, double la2, double ln2) {
+  const r = 6371.0;
+  final dLa = (la2 - la1) * math.pi / 180;
+  final dLn = (ln2 - ln1) * math.pi / 180;
+  final h = math.sin(dLa / 2) * math.sin(dLa / 2) +
+      math.cos(la1 * math.pi / 180) *
+          math.cos(la2 * math.pi / 180) *
+          math.sin(dLn / 2) *
+          math.sin(dLn / 2);
+  return 2 * r * math.asin(math.sqrt(h));
+}
+
+/// Warn when the saved pin is far from the phone's real GPS, or the
+/// written city clearly differs from the GPS city (e.g. writing a
+/// Sudan address while physically in Qatar).
+String? farAddressWarning({
+  required double? gpsLat,
+  required double? gpsLng,
+  required double pinLat,
+  required double pinLng,
+  String writtenCity = '',
+  String gpsCity = '',
+  String gpsCountry = '',
+}) {
+  if (gpsLat == null || gpsLng == null) return null;
+  final km = distanceKm(gpsLat, gpsLng, pinLat, pinLng);
+  final cityMismatch = writtenCity.trim().isNotEmpty &&
+      gpsCity.trim().isNotEmpty &&
+      !writtenCity.contains(gpsCity.trim()) &&
+      !gpsCity.contains(writtenCity.trim());
+  if (km > 25 || cityMismatch) {
+    final where = [gpsCity, gpsCountry].where((e) => e.trim().isNotEmpty).join('، ');
+    if (where.isNotEmpty && km > 25) {
+      return 'إنتي بعيدة من المكان المكتوب (موقعك الحالي: $where)، المسافة حوالي ${km.round()} كم. متأكدة إن ده عنوان التوصيل الصحيح؟';
+    }
+    if (where.isNotEmpty) {
+      return 'إنتي بعيدة من المكان المكتوب (موقعك الحالي: $where). متأكدة إن ده عنوان التوصيل الصحيح؟';
+    }
+    if (km > 25) {
+      return 'إنتي بعيدة من المكان المكتوب، المسافة حوالي ${km.round()} كم. متأكدة إن ده عنوان التوصيل الصحيح؟';
+    }
+    return 'إنتي بعيدة من المكان المكتوب. متأكدة إن ده عنوان التوصيل الصحيح؟';
+  }
+  return null;
+}

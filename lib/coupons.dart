@@ -13,6 +13,7 @@ class CouponRules {
     return const {
           'GMR15': 15,
           'FREE300': 0,
+          'PTS10': 10,
           'PTS5': 5,
           'WHEEL5': 5,
           'WHEEL10': 10,
@@ -23,6 +24,8 @@ class CouponRules {
           'TIER15': 15,
           'TIER20': 20,
           'REF10': 10,
+          'REF20': 20,
+          'REF25': 25,
         }[code] ??
         0;
   }
@@ -32,6 +35,7 @@ class CouponRules {
       const {
         'GMR15',
         'FREE300',
+        'PTS10',
         'PTS5',
         'WHEEL5',
         'WHEEL10',
@@ -42,6 +46,8 @@ class CouponRules {
         'TIER15',
         'TIER20',
         'REF10',
+        'REF20',
+        'REF25',
       }.contains(code);
 
   static String categoryFor(String code, [String title = '']) {
@@ -51,7 +57,7 @@ class CouponRules {
     if (code.startsWith('WHEEL') || title.contains('عجلة')) {
       return 'عجلة ومفاجآت';
     }
-    if (code == 'REF10' || title.contains('دعوة')) return 'الدعوات';
+    if (code.startsWith('REF') || title.contains('دعوة')) return 'الدعوات';
     if (code == 'FREE300' || title.contains('شحن')) return 'الشحن';
     if (code == 'GMR15' || title.contains('أهلاً')) return 'الترحيب';
     return 'عروض قُمرية';
@@ -147,8 +153,8 @@ class CouponRules {
       return code == codes[tierIndex.clamp(0, 3)];
     }
     if (code.startsWith('WHEEL')) return title.contains('فزتي');
-    if (code == 'PTS5') return title.contains('نقاطك');
-    if (code == 'REF10') return title.contains('دعوة');
+    if (code == 'PTS10' || code == 'PTS5') return title.contains('نقاطك');
+    if (code.startsWith('REF')) return title.contains('دعوة');
     return false;
   }
 
@@ -204,6 +210,9 @@ class CouponRules {
   static String benefitFor(String code, int percent) {
     if (code == 'FREE300') return 'شحن مجاني لطلب فوق 300 ريال';
     if (code == 'REF10') return 'خصم 10% على قيمة القطع، هدية دعوة صديقتك';
+    if (code == 'REF20') return 'خصم 20% على قيمة القطع بحد أقصى 60 ريالاً، مكافأة دعوة 5 صديقات';
+    if (code == 'REF25') return 'خصم 25% على قيمة القطع بحد أقصى 80 ريالاً، مكافأة دعوة 10 صديقات';
+    if (code == 'PTS10') return 'خصم 10% على قيمة القطع، بحد أقصى 50 ريالاً';
     if (code == 'PTS5') return 'خصم 5% على قيمة القطع، بحد أقصى 50 ريالاً';
     if (isBirthdayCode(code)) return 'خصم 20% على قيمة القطع في عيد ميلادك';
     if (percent > 0) return 'خصم $percent% على قيمة القطع';

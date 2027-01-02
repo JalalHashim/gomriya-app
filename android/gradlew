@@ -1,0 +1,2 @@
+#!/bin/sh
+exec $HOME/.gradle/wrapper/dists/gradle-9.5.0-all/aca6g93cdtcf0oapcfka748qh/gradle-9.5.0/bin/gradle --no-daemon "$@"

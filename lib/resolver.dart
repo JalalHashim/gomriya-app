@@ -9,6 +9,8 @@ import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'package:webview_flutter_wkwebview/webview_flutter_wkwebview.dart';
 
+import 'i18n.dart';
+
 const _plum = Color(0xFF5C2440);
 const _cream = Color(0xFFFBF6EF);
 const _muted = Color(0xFF856C69);
@@ -23,7 +25,7 @@ const _gold = Color(0xFFC4964A);
 int fetchProgressPercent({
   required String stage,
   int attempts = 0,
-  int maxAttempts = 28,
+  int maxAttempts = 34,
 }) {
   final pct = switch (stage) {
     'opening' => 8,
@@ -201,11 +203,11 @@ bool isStrictChallenge({
 /// Fetch budget: fail fast with a retry card instead of spinning for
 /// minutes. Challenge solving gets its own longer allowance, counted
 /// only while a real challenge is on screen.
-const fetchBudget = Duration(seconds: 40);
+const fetchBudget = Duration(seconds: 28);
 const challengeBudget = Duration(seconds: 150);
-const maxExtractAttempts = 28;
-const extractInterval = Duration(milliseconds: 900);
-const extractJsTimeout = Duration(seconds: 3);
+const maxExtractAttempts = 34;
+const extractInterval = Duration(milliseconds: 650);
+const extractJsTimeout = Duration(seconds: 2);
 
 /// Successful fetch cache: repeat taps on the same goods_id open
 /// instantly; older entries are only a fallback after a failed live
@@ -679,7 +681,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
               _onChallengeSolved();
             } else {
               _setProgress('page_loaded', 'قراءة السعر بعد الخصم');
-              _scheduleExtract(const Duration(milliseconds: 1200));
+              _scheduleExtract(const Duration(milliseconds: 350));
             }
           },
           onUrlChange: (change) {
@@ -690,7 +692,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
             } else if (_challengeVisible) {
               _onChallengeSolved();
             } else {
-              _scheduleExtract(const Duration(milliseconds: 900));
+              _scheduleExtract(const Duration(milliseconds: 350));
             }
           },
           onWebResourceError: (_) {},
@@ -718,7 +720,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
       WidgetsBinding.instance.addPostFrameCallback((_) => _showFailed());
     } else {
       _load(_targetUrl!);
-      _scheduleExtract(const Duration(seconds: 2));
+      _scheduleExtract(const Duration(milliseconds: 700));
     }
     _armDeadline();
   }
@@ -774,7 +776,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
   void _load(String url) {
     _controller.loadRequest(
       Uri.parse(url),
-      headers: const {'Accept-Language': 'ar-SA,ar;q=0.9,en;q=0.8'},
+      headers: {'Accept-Language': isEnglish ? 'en-SA,en;q=0.9,ar;q=0.7' : 'ar-SA,ar;q=0.9,en;q=0.8'},
     );
   }
 
@@ -1039,6 +1041,13 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
   }
 
   void _retry() {
+    // Weak network: if we already have this exact item cached, show it
+    // after a short live attempt instead of making her wait the budget.
+    if (_cachedFallback != null &&
+        DateTime.now().difference(_startedAt) > const Duration(seconds: 12)) {
+      _finish(_cachedFallback);
+      return;
+    }
     _attempts++;
     debugPrint('[gomriya-resolver] retry attempt=$_attempts reason=$_lastReason expected=$_expectedId');
     if (_attempts > maxExtractAttempts) {
@@ -1052,9 +1061,9 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text(
+        title: TrText(
           'بنجيب قطعتك',
-          style: TextStyle(fontFamily: 'ElMessiri', color: _plum, fontSize: 20),
+          style: TextStyle(fontFamily: isEnglish ? null : 'ElMessiri', color: _plum, fontSize: 20),
         ),
         backgroundColor: _cream,
         foregroundColor: _plum,
@@ -1067,7 +1076,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
               width: double.infinity,
               color: const Color(0xFFF7ECE4),
               padding: const EdgeInsets.all(14),
-              child: const Text(
+              child: const TrText(
                 'شي إن طلب تأكيد بسيط، كمّليه هنا مرة واحدة وبعدها قطعتك بتظهر ليك',
                 style: TextStyle(color: _plum, fontWeight: FontWeight.w600),
                 textAlign: TextAlign.center,
@@ -1101,7 +1110,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const Text(
+                            const TrText(
                               'ما قدرنا نجيب القطعة هسي',
                               style: TextStyle(
                                 color: _plum,
@@ -1110,7 +1119,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
                               ),
                             ),
                             const SizedBox(height: 8),
-                            const Text(
+                            const TrText(
                               'شي إن أخّر التحقق شوية. اضغطي حاولي مرة أخرى، وغالباً بتظهر طوالي. ولو ما ظهرت، تأكدي من الرابط أو Item ID.',
                               style: TextStyle(color: _muted, height: 1.5),
                               textAlign: TextAlign.center,
@@ -1127,7 +1136,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
                                         vertical: 14,
                                       ),
                                     ),
-                                    child: const Text('حاولي مرة أخرى'),
+                                    child: const TrText('حاولي مرة أخرى'),
                                   ),
                                 ),
                                 const SizedBox(width: 12),
@@ -1141,7 +1150,7 @@ class _SheinResolverPageState extends State<SheinResolverPage> {
                                         vertical: 14,
                                       ),
                                     ),
-                                    child: const Text('إلغاء'),
+                                    child: const TrText('إلغاء'),
                                   ),
                                 ),
                               ],
@@ -1294,7 +1303,7 @@ class _FetchingOverlayState extends State<_FetchingOverlay> {
       children: [
         const _FlyingDove(),
         const SizedBox(height: 20),
-        Text(
+        TrText(
           '${widget.progress}%',
           style: const TextStyle(
             color: _plum,
@@ -1317,7 +1326,7 @@ class _FetchingOverlayState extends State<_FetchingOverlay> {
         ),
         if (widget.stageLabel.isNotEmpty) ...[
           const SizedBox(height: 8),
-          Text(
+          TrText(
             widget.stageLabel,
             style: const TextStyle(color: _plum, fontWeight: FontWeight.w700),
           ),
@@ -1325,7 +1334,7 @@ class _FetchingOverlayState extends State<_FetchingOverlay> {
         const SizedBox(height: 14),
         AnimatedSwitcher(
           duration: const Duration(milliseconds: 450),
-          child: Text(
+          child: TrText(
             _order[_i % _order.length],
             key: ValueKey(_i),
             textAlign: TextAlign.center,
@@ -1356,7 +1365,7 @@ class _FetchingOverlayState extends State<_FetchingOverlay> {
                     ),
                   ),
                   const SizedBox(height: 6),
-                  Text(
+                  TrText(
                     _steps[k],
                     style: TextStyle(
                       fontSize: 11,

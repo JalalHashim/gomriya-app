@@ -6,6 +6,18 @@ class ReferralRules {
   static const inviteePercent = 10;
   static const referrerPoints = 100;
   static const couponExpiryHours = 48;
+  /// Milestone coupons after N rewarded (first-confirmed-order) invites.
+  /// Percent is of product value, capped in SAR so margin covers it.
+  static const milestones = <({int invites, String code, int percent, double capSar})>[
+    (invites: 5, code: 'REF20', percent: 20, capSar: 60),
+    (invites: 10, code: 'REF25', percent: 25, capSar: 80),
+  ];
+  static ({int invites, String code, int percent, double capSar})? nextMilestone(int rewarded) {
+    for (final m in milestones) {
+      if (rewarded < m.invites) return m;
+    }
+    return null;
+  }
 
   /// Codes look like GMR-7K2P9Q (unambiguous alphabet, no 0/O/1/I).
   static final _codeRe = RegExp(r'^GMR-[A-HJ-NP-Z2-9]{6}$');

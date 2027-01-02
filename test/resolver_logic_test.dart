@@ -109,7 +109,7 @@ void main() {
   });
   test('fetch budget fails fast, cache windows', () {
     expect(fetchBudget.inSeconds, lessThanOrEqualTo(45));
-    expect(maxExtractAttempts, lessThanOrEqualTo(30));
+    expect(maxExtractAttempts, lessThanOrEqualTo(36));
     final now = DateTime.now().millisecondsSinceEpoch;
     expect(cacheIsFresh(now - 60000, now), isTrue);
     expect(cacheIsFresh(now - 3600000, now), isFalse);
