@@ -16,7 +16,7 @@ void main() {
   });
   test('english tokens SAR SDG qty', () {
     appLanguage.value = 'en';
-    expect(tr('العدد 1 · 82 SAR'), contains('Qty'));
+    expect(tr('العدد 1 · 82 SAR'), contains('Quantity'));
     expect(tr('المجموع 100 SDG'), contains('Total'));
     expect(productTitle('فستان وردي'), 'SHEIN item');
     appLanguage.value = 'ar';
