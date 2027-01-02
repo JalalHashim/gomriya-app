@@ -3698,7 +3698,7 @@ class CategoryPage extends StatelessWidget {
                           child: Container(
                             padding: const EdgeInsets.all(16),
                             decoration: BoxDecoration(
-                              gradient: tierGradients[tier.index],
+                              gradient: plumGradient,
                               borderRadius: BorderRadius.circular(24),
                             ),
                             child: Column(
@@ -6811,7 +6811,7 @@ class AccountPage extends StatelessWidget {
                   child: Container(
                     padding: const EdgeInsets.all(22),
                     decoration: BoxDecoration(
-                      gradient: plumGradient,
+                      gradient: tierGradients[tier.index],
                       borderRadius: BorderRadius.circular(28),
                       boxShadow: const [
                         BoxShadow(color: Color(0x335B1F4E), blurRadius: 24, offset: Offset(0, 12)),
