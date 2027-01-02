@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:image_picker/image_picker.dart';
@@ -18,6 +19,7 @@ import 'resolver.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:video_player/video_player.dart';
 
 import 'bankak_ocr.dart';
 import 'points.dart';
@@ -34,11 +36,11 @@ const terracotta = Color(0xFFB06242);
 const rose = Color(0xFFC98D7E);
 const slate = Color(0xFF607482);
 const gold = Color(0xFFC4964A);
-const cream = Color(0xFFFBF6EF);
+const cream = Color(0xFFFFF8F0);
 const ink = Color(0xFF3A262C);
 const muted = Color(0xFF856C69);
-const line = Color(0xFFEEE0D6);
-const soft = Color(0xFFF7ECE4);
+const line = Color(0xFFF0DCCB);
+const soft = Color(0xFFFFEFE3);
 
 String fmtSar(num n) {
   final v = n.toDouble();
@@ -440,13 +442,13 @@ final catalogue = <Product>[
 const plumGradient = LinearGradient(
   begin: Alignment.topRight,
   end: Alignment.bottomLeft,
-  colors: [Color(0xFF9B3A6E), Color(0xFF6E2450), plum, Color(0xFF3E1730)],
+  colors: [Color(0xFFC65D8F), Color(0xFF8E2A5F), plum, Color(0xFF7A3B2E)],
   stops: [0, 0.35, 0.7, 1],
 );
 const goldGradient = LinearGradient(
   begin: Alignment.topRight,
   end: Alignment.bottomLeft,
-  colors: [Color(0xFFE3B86B), gold, Color(0xFF9A722F)],
+  colors: [Color(0xFFFFD98A), Color(0xFFE3B86B), Color(0xFFB07E35)],
 );
 
 class Pressable extends StatefulWidget {
@@ -1255,6 +1257,7 @@ class Store extends ChangeNotifier {
   List<String> favourites = [];
   List<Map<String, dynamic>> favouriteProducts = [];
   String? coupon;
+  DateTime? gameCouponExpiresAt;
   String referralCode = '';
   String language = 'ar';
   String pendingReferralCode = '';
@@ -1296,6 +1299,12 @@ class Store extends ChangeNotifier {
     pendingReferralCode = _p!.getString('pendingReferralCode') ?? '';
     usedCoupons = _p!.getStringList('usedCoupons') ?? [];
     coupon = _p!.getString('appliedCoupon');
+    gameCouponExpiresAt = DateTime.tryParse(_p!.getString('gameCouponExpiresAt') ?? '');
+    if (coupon != null && coupon!.startsWith('GAME') &&
+        (gameCouponExpiresAt == null || gameCouponExpiresAt!.isBefore(DateTime.now()))) {
+      coupon = null; // 60-minute window passed: chance lost, next surprise is the second chance
+      gameCouponExpiresAt = null;
+    }
     if (coupon != null && CouponRules.cartError(coupon!, cartSar) != null) {
       coupon = null;
     }
@@ -1340,6 +1349,11 @@ class Store extends ChangeNotifier {
     await _p!.setString('language', language);
     await _p!.setString('pendingReferralCode', pendingReferralCode);
     await _p!.setStringList('usedCoupons', usedCoupons);
+    if (gameCouponExpiresAt == null) {
+      await _p!.remove('gameCouponExpiresAt');
+    } else {
+      await _p!.setString('gameCouponExpiresAt', gameCouponExpiresAt!.toIso8601String());
+    }
     if (coupon == null) {
       await _p!.remove('appliedCoupon');
     } else {
@@ -1362,6 +1376,10 @@ class Store extends ChangeNotifier {
     'WHEEL10': 10,
     'WHEEL15': 15,
     'WHEEL20': 20,
+    'GAME5': 5,
+    'GAME10': 10,
+    'GAME15': 15,
+    'GAME20': 20,
     'TIER5': 5,
     'TIER10': 10,
     'TIER15': 15,
@@ -1377,6 +1395,10 @@ class Store extends ChangeNotifier {
     if (coupon != null &&
         !CouponRules.isEligibleCode(coupon!, tierIndex: tierIndex)) {
       coupon = null;
+    }
+    if (coupon != null && coupon!.startsWith('GAME') &&
+        (gameCouponExpiresAt == null || gameCouponExpiresAt!.isBefore(DateTime.now()))) {
+      return 0;
     }
     if (coupon != null && CouponRules.isBirthdayCode(coupon!)) {
       final win = CouponRules.birthdayWindow(dateOfBirth);
@@ -1561,6 +1583,35 @@ class Store extends ChangeNotifier {
       await save();
     }
     return result;
+  }
+
+  /// Logical-choice win: correct branch earns an escalating coupon
+  /// (level from prefs streak), capped by admin odds, 60-minute window.
+  Future<String> awardGameCoupon(int level) async {
+    final weights = await wheelWeights();
+    final pct = SurpriseGame.earnedPercent(
+        level, weights, DateTime.now().microsecondsSinceEpoch);
+    final code = SurpriseGame.codeForPercent(pct);
+    try {
+      final client = Supabase.instance.client;
+      final uid = client.auth.currentUser?.id;
+      if (uid != null) {
+        await client.from('coupons').insert({
+          'user_id': uid,
+          'code': code,
+          'title': 'لعبة قُمرية — فزتي',
+          'percent': pct,
+          'expires_at': DateTime.now()
+              .add(const Duration(minutes: SurpriseGame.orderWindowMinutes))
+              .toIso8601String(),
+        });
+      }
+    } catch (_) {}
+    coupon = code;
+    gameCouponExpiresAt = DateTime.now()
+        .add(const Duration(minutes: SurpriseGame.orderWindowMinutes));
+    await save();
+    return code;
   }
 
   Future<void> toggleFavourite(Product p) async {
@@ -2464,7 +2515,7 @@ class GomriyaApp extends StatelessWidget {
         pageTransitionsTheme: const PageTransitionsTheme(
           builders: {
             TargetPlatform.android: FadeSlidePageTransitionsBuilder(),
-            TargetPlatform.iOS: FadeSlidePageTransitionsBuilder(),
+            TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
           },
         ),
         elevatedButtonTheme: ElevatedButtonThemeData(
@@ -2494,6 +2545,28 @@ TextStyle head(double s, [Color c = ink]) => TextStyle(
   fontSize: s,
   fontWeight: FontWeight.w700,
   color: c,
+);
+
+/// Small × inside an input to clear everything typed, one tap.
+Widget? clearSuffix(TextEditingController c) => ValueListenableBuilder<TextEditingValue>(
+  valueListenable: c,
+  builder: (_, v, _) => v.text.isEmpty
+      ? const SizedBox.shrink()
+      : IconButton(
+          icon: const Icon(Icons.close_rounded, color: muted, size: 20),
+          tooltip: tr('مسح'),
+          onPressed: c.clear,
+        ),
+);
+
+/// Physical back arrow: RTL back points right, LTR back points left.
+/// (arrow icons auto-flip in RTL, which reversed it before.)
+Widget backArrowIcon({Color color = plum, double size = 22}) => Directionality(
+  textDirection: TextDirection.ltr,
+  child: Icon(
+    isEnglish ? Icons.arrow_back_ios_new_rounded : Icons.arrow_forward_ios_rounded,
+    color: color, size: size,
+  ),
 );
 
 /// Added-to-cart toast with a clear tappable "الذهاب إلى السلة" button.
@@ -3400,6 +3473,7 @@ class _AuthPageState extends State<AuthPage> {
         labelText: tr(label),
         hintText: hint == null ? null : tr(hint),
         prefixIcon: Icon(icon, color: plum),
+        suffixIcon: clearSuffix(c),
       ),
     );
   }
@@ -3882,7 +3956,7 @@ Product curatedProduct((String, String, String) it) {
   return Product(
     'shein-${it.$1}',
     it.$2,
-    'قطعة شي إن مختارة. السعر الظاهر تقريبي لحد ما نجيب سعر البيع الحالي بعد الخصم من شي إن ونأكده ليك قبل الدفع',
+    'قطعة مختارة ليك من شي إن، بسعر البيع بعد الخصم. اختاري المقاس واللون المناسب',
     curatedAsset(it),
     base.priceSar,
     oldPriceSar: base.oldPriceSar,
@@ -4002,165 +4076,224 @@ class _HomePageState extends State<HomePage> {
     final isFirst = prefs.getBool('surpriseSeen') != true;
     if (!isFirst && DateTime.now().millisecondsSinceEpoch < nextAt) return;
     await prefs.setBool('surpriseSeen', true);
-    final gapDays = 2 + (DateTime.now().microsecondsSinceEpoch % 4); // irregular 2-5 days
-    await prefs.setInt('surpriseNextAt', DateTime.now().add(Duration(days: gapDays)).millisecondsSinceEpoch);
+    final gapDays = 2 + (DateTime.now().microsecondsSinceEpoch % 4);
+    await prefs.setInt('surpriseNextAt',
+        DateTime.now().add(Duration(days: gapDays)).millisecondsSinceEpoch);
     final shownCount = (prefs.getInt('surpriseCount') ?? 0) + 1;
     await prefs.setInt('surpriseCount', shownCount);
+    // Escalating level: every win raises the next prize.
+    final level = (prefs.getInt('surpriseLevel') ?? 0).clamp(0, 3);
     if (!mounted) return;
-    var spinning = false;
-    String? result;
     final firstName = store.name.trim().split(' ').first;
-    final surprise = ['wheel', 'box', 'scratch', 'flash'][(shownCount + _daySeed) % 4];
-    final surpriseTitle = switch (surprise) {
-      'box' => firstName.isEmpty ? 'صندوق مفاجأة ليك' : 'صندوق مفاجأة ليك يا $firstName',
-      'scratch' =>
-        firstName.isEmpty ? 'بطاقة حظك اليوم' : 'بطاقة حظك اليوم يا $firstName',
-      'flash' => firstName.isEmpty ? 'عرض خاطف اليوم' : 'عرض خاطف اليوم يا $firstName',
-      _ => firstName.isEmpty ? 'عجلة قُمرية ليك' : 'عجلة قُمرية ليك يا $firstName',
-    };
-    final surpriseIcon = switch (surprise) {
-      'box' => Icons.redeem_rounded,
-      'scratch' => Icons.style_rounded,
-      'flash' => Icons.flash_on_rounded,
-      _ => Icons.casino_rounded,
-    };
+    final title = firstName.isEmpty
+        ? 'وين وقفت القُمرية؟'
+        : 'وين وقفت القُمرية يا $firstName؟';
+    // Logical choice: dove perches, branches shuffle, pick her branch.
+    var phase = 'watch'; // watch -> shuffle -> choose -> done
+    var order = [0, 1, 2]; // card ids by slot; dove hides under card 0
+    int? picked;
+    String? result;
     showGeneralDialog(
       context: context,
       barrierDismissible: true,
-      barrierLabel: 'عجلة قُمرية',
+      barrierLabel: 'لعبة قُمرية',
       transitionDuration: const Duration(milliseconds: 450),
       transitionBuilder: (_, anim, _, child) => ScaleTransition(
         scale: CurvedAnimation(parent: anim, curve: Curves.easeOutBack),
         child: FadeTransition(opacity: anim, child: child),
       ),
       pageBuilder: (ctx, _, _) => StatefulBuilder(
-        builder: (ctx, setDlg) => Dialog(
-          insetPadding: const EdgeInsets.symmetric(horizontal: 22, vertical: 28),
-          backgroundColor: Colors.transparent,
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(34),
-            child: Container(
-              decoration: const BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topRight,
-                  end: Alignment.bottomLeft,
-                  colors: [Color(0xFF5B1F4E), Color(0xFF8E2A6B), Color(0xFFD96C4A)],
+        builder: (ctx, setDlg) {
+          Future<void> startShuffle() async {
+            setDlg(() => phase = 'shuffle');
+            final rnd = math.Random(DateTime.now().microsecondsSinceEpoch);
+            for (var i = 0; i < 3; i++) {
+              await Future.delayed(const Duration(milliseconds: 650));
+              if (!ctx.mounted) return;
+              final a = rnd.nextInt(3);
+              var b = rnd.nextInt(3);
+              if (b == a) b = (b + 1) % 3;
+              setDlg(() {
+                final t = order[a];
+                order[a] = order[b];
+                order[b] = t;
+              });
+            }
+            await Future.delayed(const Duration(milliseconds: 500));
+            if (ctx.mounted) setDlg(() => phase = 'choose');
+          }
+
+          Future<void> pick(int slot) async {
+            if (phase != 'choose') return;
+            setDlg(() {
+              picked = slot;
+              phase = 'done';
+            });
+            if (order[slot] == 0) {
+              final code = await store.awardGameCoupon(level);
+              await prefs.setInt('surpriseLevel', (level + 1).clamp(0, 3));
+              if (ctx.mounted) setDlg(() => result = code);
+            } else {
+              if (ctx.mounted) setDlg(() => result = 'NONE');
+            }
+          }
+
+          final pct = SurpriseGame.percentForLevel(level);
+          return Dialog(
+            insetPadding:
+                const EdgeInsets.symmetric(horizontal: 22, vertical: 28),
+            backgroundColor: Colors.transparent,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(34),
+              child: Container(
+                decoration: const BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topRight,
+                    end: Alignment.bottomLeft,
+                    colors: [Color(0xFF5B1F4E), Color(0xFF8E2A6B), Color(0xFFD96C4A)],
+                  ),
+                ),
+                child: Stack(
+                  children: [
+                    if (result != null && result != 'NONE')
+                      const Positioned.fill(child: _Confetti()),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(24, 14, 24, 26),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Align(
+                            alignment: AlignmentDirectional.centerEnd,
+                            child: IconButton(
+                              onPressed: () => Navigator.pop(ctx),
+                              icon: const Icon(Icons.close_rounded,
+                                  color: Colors.white),
+                            ),
+                          ),
+                          const AnimatedDove(size: 76, flying: true),
+                          TrText(title,
+                              textAlign: TextAlign.center,
+                              style: head(27, Colors.white)),
+                          const SizedBox(height: 10),
+                          TrText(
+                            switch (phase) {
+                              'watch' =>
+                                'ركّزي مع القُمرية، حتقيف على غصن وبعدها الأغصان حتتبدل. اختاري غصنها الصحيح واربحي خصم $pct% لو طلبتي خلال 60 دقيقة.',
+                              'shuffle' => 'الأغصان بتتبدل... تابعيها بعينك',
+                              'choose' => 'هسي اختاري الغصن الوقفت عليه القُمرية',
+                              _ => result == 'NONE'
+                                  ? 'ما كانت هنا، القُمرية كانت على الغصن المظلل. جربي تاني في المفاجأة الجاية.'
+                                  : 'مبروك! اخترتي صح وربحتي كوبون $result، مطبق على سلتك. اطلبي خلال 60 دقيقة عشان يفضل الخصم الإضافي.',
+                            },
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                                color: Colors.white,
+                                height: 1.6,
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                                shadows: [
+                                  Shadow(color: Color(0x99000000), blurRadius: 6)
+                                ]),
+                          ),
+                          const SizedBox(height: 20),
+                          SizedBox(
+                            height: 118,
+                            width: 300,
+                            child: Stack(
+                              children: [
+                                for (var card = 0; card < 3; card++)
+                                  AnimatedPositioned(
+                                    key: ValueKey('branch-$card'),
+                                    duration: const Duration(milliseconds: 550),
+                                    curve: Curves.easeInOutCubic,
+                                    left: order.indexOf(card) * 104.0,
+                                    top: 0,
+                                    child: Pressable(
+                                      onTap: () => pick(order.indexOf(card)),
+                                      child: Container(
+                                        width: 92,
+                                        height: 118,
+                                        decoration: BoxDecoration(
+                                          color: phase == 'done' && card == 0
+                                              ? const Color(0xFFFFE3C2)
+                                              : Colors.white,
+                                          borderRadius:
+                                              BorderRadius.circular(22),
+                                          border: Border.all(
+                                            color: phase == 'done' &&
+                                                    picked != null &&
+                                                    order[picked!] == card &&
+                                                    card != 0
+                                                ? Colors.redAccent
+                                                : const Color(0xFFE3B86B),
+                                            width: 2.5,
+                                          ),
+                                          boxShadow: const [
+                                            BoxShadow(
+                                                color: Color(0x33000000),
+                                                blurRadius: 10,
+                                                offset: Offset(0, 5))
+                                          ],
+                                        ),
+                                        child: Column(
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.center,
+                                          children: [
+                                            if ((phase == 'watch' ||
+                                                    phase == 'done') &&
+                                                card == 0)
+                                              Image.asset(
+                                                  'assets/images/logo-transparent.png',
+                                                  height: 52)
+                                            else
+                                              const Icon(
+                                                  Icons.eco_rounded,
+                                                  color: terracotta,
+                                                  size: 40),
+                                            const SizedBox(height: 6),
+                                            TrText('غصن ${card + 1}',
+                                                style: const TextStyle(
+                                                    color: plum,
+                                                    fontWeight:
+                                                        FontWeight.w800)),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 22),
+                          if (phase == 'done' && result != null && result != 'NONE' && store.gameCouponExpiresAt != null) ...[
+                            const SizedBox(height: 14),
+                            GameCountdown(expiresAt: store.gameCouponExpiresAt!, light: true),
+                            const SizedBox(height: 6),
+                          ],
+                          if (phase == 'watch')
+                            GradientButton('ابدئي، أنا مركزة',
+                                icon: Icons.visibility_rounded,
+                                onTap: startShuffle)
+                          else if (phase == 'done' && result != null)
+                            GradientButton('تمام، نبدأ التسوق',
+                                icon: Icons.shopping_bag_rounded,
+                                onTap: () => Navigator.pop(ctx)),
+                          TextButton(
+                            onPressed: () => Navigator.pop(ctx),
+                            child: const TrText('أتصفح أولاً',
+                                style: TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w700)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              child: Stack(
-                children: [
-                  const Positioned.fill(child: _Confetti()),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(24, 14, 24, 26),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Align(
-                          alignment: AlignmentDirectional.centerEnd,
-                          child: IconButton(
-                            onPressed: () => Navigator.pop(ctx),
-                            icon: const Icon(Icons.close_rounded, color: Colors.white),
-                          ),
-                        ),
-                        SizedBox(
-                          height: 168,
-                          child: Stack(
-                            alignment: Alignment.center,
-                            children: [
-                              _SurpriseWheel(spinning: spinning, kind: surprise),
-                              const AnimatedDove(size: 82, flying: true),
-                            ],
-                          ),
-                        ),
-                        TrText(
-                          surpriseTitle,
-                          textAlign: TextAlign.center,
-                          style: head(27, Colors.white),
-                        ),
-                        const SizedBox(height: 10),
-                        TrText(
-                          result == null
-                              ? switch (surprise) {
-                                  'box' => 'افتحي الصندوق واربحي كوبون خصم لطلبك.',
-                                  'scratch' => 'امسحي بطاقة الحظ واربحي كوبون خصم لطلبك.',
-                                  'flash' => 'عرض اليوم: اربحي كوبون خصم قبل ما ينتهي اليوم.',
-                                  _ => 'لفّي العجلة واربحي كوبون خصم لطلبك.',
-                                }
-                              : result == 'NONE'
-                              ? 'حظك بكرة أحلى، العجلة بترجع كل يوم.'
-                              : 'مبروك! ربحتي كوبون $result وطبقناه على سلتك.',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(color: Colors.white, height: 1.6, fontSize: 16, fontWeight: FontWeight.w700, shadows: [Shadow(color: Color(0x99000000), blurRadius: 6)]),
-                        ),
-                        if (result == null && surprise != 'wheel') ...[
-                          const SizedBox(height: 16),
-                          Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                            for (var i = 0; i < 3; i++) Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 6),
-                              child: Pressable(
-                                onTap: () async {
-                                  if (spinning) return;
-                                  setDlg(() => spinning = true);
-                                  final r = await store.spinWheel();
-                                  await Future.delayed(const Duration(milliseconds: 1200));
-                                  if (ctx.mounted) setDlg(() { spinning = false; result = r; });
-                                },
-                                child: Container(
-                                  width: 64, height: 64,
-                                  decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(18), boxShadow: const [BoxShadow(color: Color(0x33000000), blurRadius: 10, offset: Offset(0, 5))]),
-                                  child: Icon(surpriseIcon, color: plum, size: 30),
-                                ),
-                              ),
-                            ),
-                          ]),
-                          const SizedBox(height: 8),
-                          const TrText('اختاري واحدة', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800)),
-                        ],
-                        const SizedBox(height: 22),
-                        if (result == null)
-                          GradientButton(
-                            spinning
-                                ? 'لحظة...'
-                                : switch (surprise) {
-                                    'box' => 'افتحي الصندوق',
-                                    'scratch' => 'امسحي البطاقة',
-                                    'flash' => 'خدي العرض',
-                                    _ => 'لفّي العجلة',
-                                  },
-                            icon: surpriseIcon,
-                            onTap: () async {
-                              if (spinning) return;
-                              setDlg(() => spinning = true);
-                              final r = await store.spinWheel();
-                              await Future.delayed(const Duration(milliseconds: 2200));
-                              if (ctx.mounted)
-                                setDlg(() {
-                                  spinning = false;
-                                  result = r;
-                                });
-                            },
-                          )
-                        else
-                          GradientButton(
-                            'تمام، نبدأ التسوق',
-                            icon: Icons.shopping_bag_rounded,
-                            onTap: () => Navigator.pop(ctx),
-                          ),
-                        TextButton(
-                          onPressed: () => Navigator.pop(ctx),
-                          child: const TrText(
-                            'أتصفح أولاً',
-                            style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }
@@ -4241,6 +4374,7 @@ class _HomePageState extends State<HomePage> {
               decoration: InputDecoration(
                 hintText: tr('فستان، عباية، شنطة...'),
                 prefixIcon: Icon(Icons.search_rounded, color: plum),
+                suffixIcon: clearSuffix(searchC),
               ),
             ),
             const SizedBox(height: 14),
@@ -4592,6 +4726,7 @@ class _HomePageState extends State<HomePage> {
                         decoration: InputDecoration(
                           hintText: tr('الصقي الرابط أو Item ID هنا'),
                           prefixIcon: Icon(Icons.content_paste_rounded, color: plum),
+                          suffixIcon: clearSuffix(codeC),
                           contentPadding: EdgeInsets.symmetric(horizontal: 18, vertical: 22),
                         ),
                       ),
@@ -4616,7 +4751,40 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
           ),
-          const SizedBox(height: 28),
+          const SizedBox(height: 18),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: Pressable(
+              onTap: () => Navigator.push(context,
+                  MaterialPageRoute(builder: (_) => const LearnGomriyaPage())),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(colors: [Color(0xFFFFE3C2), Color(0xFFFFF3E2)]),
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(color: const Color(0xFFF0D3AC)),
+                ),
+                child: Row(children: [
+                  Container(
+                    padding: const EdgeInsets.all(9),
+                    decoration: const BoxDecoration(gradient: plumGradient, shape: BoxShape.circle),
+                    child: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 20),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      TrText('اتعلمي قُمرية في ثواني', style: head(16, plum)),
+                      const TrText('الجلب والشراء والتتبع والكوبونات والعضويات',
+                          style: TextStyle(color: muted, fontSize: 12.5)),
+                    ],
+                  )),
+                  backArrowIcon(color: terracotta, size: 18),
+                ]),
+              ),
+            ),
+          ),
+          const SizedBox(height: 26),
           // Categories
           sectionTitle('تسوقي حسب القسم'),
           SizedBox(
@@ -4691,6 +4859,34 @@ class _HomePageState extends State<HomePage> {
   }
 }
 
+Widget sizeGuideTable() {
+  const rows = [
+    ('S', '86', '68', '94'),
+    ('M', '90', '72', '98'),
+    ('L', '96', '78', '104'),
+    ('XL', '102', '84', '110'),
+    ('2XL', '108', '90', '116'),
+  ];
+  return Table(
+    border: TableBorder.all(color: line, borderRadius: BorderRadius.circular(12)),
+    children: [
+      const TableRow(
+        decoration: BoxDecoration(color: Color(0xFFFFE3C2)),
+        children: [
+          _SizeCell('المقاس', bold: true),
+          _SizeCell('الصدر', bold: true),
+          _SizeCell('الخصر', bold: true),
+          _SizeCell('الورك', bold: true),
+        ],
+      ),
+      for (final r in rows)
+        TableRow(children: [
+          _SizeCell(r.$1, bold: true), _SizeCell(r.$2), _SizeCell(r.$3), _SizeCell(r.$4),
+        ]),
+    ],
+  );
+}
+
 void showSizeGuide(BuildContext context) {
   const rows = [
     ('S', '86', '68', '94'),
@@ -4719,32 +4915,7 @@ void showSizeGuide(BuildContext context) {
             style: TextStyle(color: muted, height: 1.6),
           ),
           const SizedBox(height: 16),
-          Table(
-            border: TableBorder.all(
-              color: line,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            children: [
-              const TableRow(
-                decoration: BoxDecoration(color: Color(0xFFF3E2D8)),
-                children: [
-                  _SizeCell('المقاس', bold: true),
-                  _SizeCell('الصدر', bold: true),
-                  _SizeCell('الخصر', bold: true),
-                  _SizeCell('الورك', bold: true),
-                ],
-              ),
-              for (final r in rows)
-                TableRow(
-                  children: [
-                    _SizeCell(r.$1, bold: true),
-                    _SizeCell(r.$2),
-                    _SizeCell(r.$3),
-                    _SizeCell(r.$4),
-                  ],
-                ),
-            ],
-          ),
+          sizeGuideTable(),
           const SizedBox(height: 12),
           const TrText(
             'العبايات الواسعة غالباً مقاسها مريح، راجعي طول العباية قبل الطلب',
@@ -5062,8 +5233,8 @@ class _ProductPageState extends State<ProductPage> {
                     left: 16,
                     child: Row(
                       children: [
-                        _circleBtn(
-                          isEnglish ? Icons.arrow_back_ios_new_rounded : Icons.arrow_forward_ios_rounded,
+                        _circleBtnWidget(
+                          backArrowIcon(),
                           () => Navigator.pop(context),
                         ),
                         const Spacer(),
@@ -5448,7 +5619,7 @@ class _ProductPageState extends State<ProductPage> {
                           SizedBox(width: 12),
                           Expanded(
                             child: TrText(
-                              'التوصيل خلال 20 إلى 30 يوماً، والسعر النهائي ثابت من لحظة الدفع',
+                              'التوصيل خلال 10 إلى 15 يوماً، والسعر النهائي ثابت من لحظة الدفع',
                               style: TextStyle(height: 1.6),
                             ),
                           ),
@@ -5555,6 +5726,19 @@ class _ProductPageState extends State<ProductPage> {
       ),
     );
   }
+
+  Widget _circleBtnWidget(Widget icon, VoidCallback onTap) => Pressable(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.all(11),
+          decoration: const BoxDecoration(
+            color: Color(0xE6FFFFFF),
+            shape: BoxShape.circle,
+            boxShadow: [BoxShadow(color: Color(0x1F000000), blurRadius: 12, offset: Offset(0, 4))],
+          ),
+          child: icon,
+        ),
+      );
 
   Widget _circleBtn(IconData icon, VoidCallback onTap, {Color color = plum}) =>
       Pressable(
@@ -5716,6 +5900,10 @@ class _CartPageState extends State<CartPage> {
                       ]),
                     ),
                   ),
+                  if (store.coupon != null && store.coupon!.startsWith('GAME') && store.gameCouponExpiresAt != null) ...[
+                    const SizedBox(height: 12),
+                    Center(child: GameCountdown(expiresAt: store.gameCouponExpiresAt!)),
+                  ],
                   const SizedBox(height: 18),
                   _row('قيمة القطع', '${fmtSar(store.cartSar)} SAR'),
                   _row('الشحن والتوصيل', '${fmtSar(store.shipSar)} SAR'),
@@ -6918,15 +7106,8 @@ class AccountPage extends StatelessWidget {
                       context,
                       Icons.straighten,
                       'مقاساتي',
-                      'عباية ${store.sizes['عباية']}، فستان ${store.sizes['فستان']}، حذاء ${store.sizes['حذاء']}',
+                      'عباية ${store.sizes['عباية']}، فستان ${store.sizes['فستان']}، حذاء ${store.sizes['حذاء']} — ومعاها دليل القياس',
                       () => _editSizes(context),
-                    ),
-                    _tile(
-                      context,
-                      Icons.menu_book_outlined,
-                      'دليل المقاسات',
-                      'جدول الصدر والخصر والورك بالسنتيمتر',
-                      () => showSizeGuide(context),
                     ),
                     _tile(
                       context,
@@ -7007,6 +7188,16 @@ class AccountPage extends StatelessWidget {
                       'اللغة / Language',
                       isEnglish ? 'English' : 'العربية',
                       () => store.setLanguage(isEnglish ? 'ar' : 'en'),
+                    ),
+                    _tile(
+                      context,
+                      Icons.play_circle_outline_rounded,
+                      'اتعلمي قُمرية',
+                      'فيديو قصير: الجلب والشراء والتتبع والكوبونات والعضويات',
+                      () => Navigator.push(
+                        context,
+                        MaterialPageRoute(builder: (_) => const LearnGomriyaPage()),
+                      ),
                     ),
                     const SizedBox(height: 10),
                     Align(
@@ -7419,6 +7610,7 @@ Widget _editField(
       labelText: tr(label),
       hintText: hint == null ? null : tr(hint),
       prefixIcon: Icon(icon, color: plum),
+      suffixIcon: clearSuffix(c),
     ),
   ),
 );
@@ -7582,6 +7774,19 @@ class _AddressPageState extends State<AddressPage> {
     } finally { client.close(); }
   }
 
+  Future<Object?> _fetchRaw(Uri uri) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+    try {
+      final req = await client.getUrl(uri);
+      req.headers.set('User-Agent', 'Gomriya/1.0 (com.jalal.gomriya; contact: lazhaas@gmail.com)');
+      req.headers.set('Accept', 'application/json');
+      final res = await req.close().timeout(const Duration(seconds: 12));
+      final body = await res.transform(utf8.decoder).join();
+      if (res.statusCode != 200) return null;
+      return jsonDecode(body);
+    } finally { client.close(); }
+  }
+
   Future<void> _reverseGeocode(LatLng p, {bool force = false}) async {
     if (_geoBusy) { _scheduleReverseGeocode(p); return; }
     _geoBusy = true;
@@ -7589,23 +7794,50 @@ class _AddressPageState extends State<AddressPage> {
       final lang = isEnglish ? 'en' : 'ar';
       var geo = const GeoAddress();
       try {
-        geo = await _fetchGeo(Uri.parse('https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${p.latitude}&lon=${p.longitude}&zoom=18&addressdetails=1&accept-language=$lang'), parseNominatim);
+        geo = await _fetchGeo(Uri.parse('https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${p.latitude}&lon=${p.longitude}&zoom=18&addressdetails=1&namedetails=1&accept-language=$lang'), parseNominatim);
       } catch (_) {}
       if (geo.city.isEmpty || geo.district.isEmpty || geo.street.isEmpty) {
         try {
           final alt = await _fetchGeo(Uri.parse('https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${p.latitude}&longitude=${p.longitude}&localityLanguage=$lang'), parseBigDataCloud);
-          geo = GeoAddress(city: geo.city.isNotEmpty ? geo.city : alt.city, district: geo.district.isNotEmpty ? geo.district : alt.district, street: geo.street.isNotEmpty ? geo.street : alt.street, country: geo.country.isNotEmpty ? geo.country : alt.country);
+          geo = GeoAddress(city: geo.city.isNotEmpty ? geo.city : alt.city, district: geo.district.isNotEmpty ? geo.district : alt.district, street: geo.street.isNotEmpty ? geo.street : alt.street, country: geo.country.isNotEmpty ? geo.country : alt.country, landmark: geo.landmark);
+        } catch (_) {}
+      }
+      // Precise street + nearest landmark from nearby named places/roads.
+      if (geo.street.isEmpty || geo.landmark.isEmpty) {
+        try {
+          final q = '[out:json][timeout:8];('
+              'node(around:350,${p.latitude},${p.longitude})[name][amenity];'
+              'node(around:350,${p.latitude},${p.longitude})[name][shop];'
+              'node(around:350,${p.latitude},${p.longitude})[name][tourism];'
+              'node(around:350,${p.latitude},${p.longitude})[name][leisure];'
+              'way(around:350,${p.latitude},${p.longitude})[name][amenity];'
+              'way(around:250,${p.latitude},${p.longitude})[name][highway];'
+              ');out center 60;';
+          final uri = Uri.parse('https://overpass-api.de/api/interpreter')
+              .replace(queryParameters: {'data': q});
+          final raw = await _fetchRaw(uri);
+          if (raw != null) {
+            final street = geo.street.isNotEmpty
+                ? geo.street
+                : nearestOverpassName(raw, p.latitude, p.longitude, roads: true);
+            final landmark = geo.landmark.isNotEmpty
+                ? geo.landmark
+                : nearestOverpassName(raw, p.latitude, p.longitude, roads: false);
+            geo = GeoAddress(city: geo.city, district: geo.district,
+                street: street, country: geo.country, landmark: landmark);
+          }
         } catch (_) {}
       }
       if (!mounted || geo.isEmpty) return;
       gpsAddress = geo;
       if (force) {
         void setF(TextEditingController c, String k, String v) { if (v.trim().isEmpty) return; c.text = v.trim(); _autoFilled[k] = c.text; }
-        setF(cityC, 'city', geo.city); setF(districtC, 'district', geo.district); setF(streetC, 'street', geo.street);
+        setF(cityC, 'city', geo.city); setF(districtC, 'district', geo.district); setF(streetC, 'street', geo.street); setF(landmarkC, 'landmark', geo.landmark);
       } else {
         _fillIfUntouched(cityC, 'city', geo.city);
         _fillIfUntouched(districtC, 'district', geo.district);
         _fillIfUntouched(streetC, 'street', geo.street);
+        _fillIfUntouched(landmarkC, 'landmark', geo.landmark);
       }
       setState(() {});
     } catch (_) {} finally { _geoBusy = false; }
@@ -8071,24 +8303,100 @@ class _AddressPageState extends State<AddressPage> {
 }
 
 Future<void> _editSizes(BuildContext context) async {
-  final ab = TextEditingController(text: store.sizes['عباية']);
-  final dr = TextEditingController(text: store.sizes['فستان']);
-  final sh = TextEditingController(text: store.sizes['حذاء']);
-  await _editSheet(
-    context,
-    'مقاساتي',
-    [
-      _editField(ab, 'مقاس العباية (S/M/L/XL)', Icons.straighten),
-      _editField(dr, 'مقاس الفستان (S/M/L/XL)', Icons.straighten),
-      _editField(sh, 'مقاس الحذاء', Icons.straighten),
-    ],
-    () {
-      store.sizes = {
-        'عباية': ab.text.trim(),
-        'فستان': dr.text.trim(),
-        'حذاء': sh.text.trim(),
-      };
-    },
+  final picked = Map<String, String>.from(store.sizes);
+  await showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: cream,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+    ),
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setSheet) {
+        Widget chips(String key, List<String> options) => Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final o in options)
+              Pressable(
+                onTap: () => setSheet(() => picked[key] = o),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 220),
+                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                  decoration: BoxDecoration(
+                    gradient: picked[key] == o ? plumGradient : null,
+                    color: picked[key] == o ? null : Colors.white,
+                    borderRadius: BorderRadius.circular(99),
+                    border: Border.all(color: picked[key] == o ? Colors.transparent : line),
+                  ),
+                  child: TrText(o, style: TextStyle(
+                    fontWeight: FontWeight.w800,
+                    color: picked[key] == o ? Colors.white : plum,
+                  )),
+                ),
+              ),
+          ],
+        );
+        Widget label(String t) => Padding(
+          padding: const EdgeInsets.only(top: 16, bottom: 10),
+          child: Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TrText(t, style: head(17, plum)),
+          ),
+        );
+        return Padding(
+          padding: EdgeInsets.fromLTRB(22, 22, 22, MediaQuery.of(ctx).viewInsets.bottom + 26),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(children: [
+                  const AnimatedDove(size: 44),
+                  const SizedBox(width: 10),
+                  TrText('مقاساتي', style: head(24, plum)),
+                ]),
+                const SizedBox(height: 6),
+                const TrText(
+                  'اختاري مقاسك مرة واحدة، ونقترحه ليك مع كل قطعة',
+                  style: TextStyle(color: muted, height: 1.6),
+                ),
+                label('مقاس العباية'),
+                chips('عباية', const ['S', 'M', 'L', 'XL', '2XL']),
+                label('مقاس الفستان'),
+                chips('فستان', const ['S', 'M', 'L', 'XL', '2XL']),
+                label('مقاس الحذاء'),
+                chips('حذاء', const ['36', '37', '38', '39', '40', '41', '42']),
+                const SizedBox(height: 22),
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TrText('دليل القياس بالسنتيمتر', style: head(17, plum)),
+                ),
+                const SizedBox(height: 10),
+                sizeGuideTable(),
+                const SizedBox(height: 10),
+                const TrText(
+                  'لو محتارة بين مقاسين اختاري الأكبر للراحة، والعبايات الواسعة مقاسها مريح غالباً',
+                  style: TextStyle(color: muted, fontSize: 13, height: 1.6),
+                ),
+                const SizedBox(height: 20),
+                GradientButton(
+                  'حفظ',
+                  icon: Icons.check_rounded,
+                  onTap: () async {
+                    store.sizes = picked;
+                    await store.save();
+                    await store.syncProfile();
+                    if (ctx.mounted) Navigator.pop(ctx);
+                    if (context.mounted) snack(context, 'اتحفظت مقاساتك');
+                  },
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    ),
   );
 }
 
@@ -8245,7 +8553,7 @@ class _SupportPageState extends State<SupportPage> {
         for (final q in const [
           (
             'كم بتاخد الشحنة؟',
-            'غالباً من 20 إلى 30 يوم من تأكيد الدفع، وبتتابعي كل مرحلة من صفحة طلباتي.',
+            'غالباً من 10 إلى 15 يوم من تأكيد الدفع، وبتتابعي كل مرحلة من صفحة طلباتي.',
           ),
           (
             'كيف أدفع؟',
@@ -8283,6 +8591,7 @@ class _SupportPageState extends State<SupportPage> {
           decoration: InputDecoration(
             labelText: tr('رسالتك للدعم الفني'),
             alignLabelWithHint: true,
+            suffixIcon: clearSuffix(msgC),
           ),
         ),
         const SizedBox(height: 16),
@@ -8720,6 +9029,7 @@ class _ReferralPageState extends State<ReferralPage> {
                       Icons.card_giftcard_outlined,
                       color: plum,
                     ),
+                    suffixIcon: clearSuffix(codeC),
                   ),
                 ),
               ),
@@ -8888,7 +9198,7 @@ class _CouponsPageState extends State<CouponsPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Container(
-                width: 104,
+                width: 92,
                 padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 8),
                 decoration: BoxDecoration(
                   gradient: active ? plumGradient : null,
@@ -8900,7 +9210,7 @@ class _CouponsPageState extends State<CouponsPage> {
                   children: [
                     TrText(
                       percent > 0 ? '$percent%' : 'شحن',
-                      style: TextStyle(fontSize: 30, fontWeight: FontWeight.w900, color: active ? Colors.white : muted),
+                      style: TextStyle(fontSize: 27, fontWeight: FontWeight.w900, color: active ? Colors.white : muted),
                     ),
                     TrText(
                       percent > 0 ? 'خصم' : 'مجاني',
@@ -8922,13 +9232,13 @@ class _CouponsPageState extends State<CouponsPage> {
               ),
               Expanded(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(6, 18, 18, 18),
+                  padding: const EdgeInsets.fromLTRB(4, 16, 16, 16),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Row(
                         children: [
-                          Expanded(child: TrText('${r['title'] ?? code}', style: head(20, active ? plum : muted))),
+                          Expanded(child: TrText('${r['title'] ?? code}', maxLines: 1, style: head(17, active ? plum : muted))),
                           if (selected)
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
@@ -8944,14 +9254,18 @@ class _CouponsPageState extends State<CouponsPage> {
                         ],
                       ),
                       const SizedBox(height: 6),
-                      TrText(CouponRules.benefitFor(code, percent), style: TextStyle(fontSize: 15, color: active ? ink : muted, height: 1.5)),
+                      TrText(CouponRules.benefitFor(code, percent), maxLines: 2, style: TextStyle(fontSize: 13.5, color: active ? ink : muted, height: 1.45)),
                       const SizedBox(height: 10),
-                      if (active) TrText(couponCountdownLabel(r), style: const TextStyle(color: muted, fontSize: 12.5, fontWeight: FontWeight.w700)),
-                      if (active) ...[
-                        const SizedBox(height: 12),
-                        TrText(
-                          selected ? 'مطبّق، كمّلي طلبك من السلة' : 'اضغطي للتطبيق',
-                          style: const TextStyle(fontWeight: FontWeight.w800, color: terracotta, fontSize: 13),
+                      if (active) Row(mainAxisSize: MainAxisSize.min, children: [
+                        const Icon(Icons.schedule_rounded, size: 15, color: terracotta),
+                        const SizedBox(width: 5),
+                        TrText(couponCountdownLabel(r), style: const TextStyle(color: muted, fontSize: 12.5, fontWeight: FontWeight.w700)),
+                      ]),
+                      if (active && selected) ...[
+                        const SizedBox(height: 8),
+                        const TrText(
+                          'مطبّق، كمّلي طلبك من السلة',
+                          style: TextStyle(fontWeight: FontWeight.w800, color: terracotta, fontSize: 12.5),
                         ),
                       ],
                     ],
@@ -9107,4 +9421,130 @@ class PolicyPage extends StatelessWidget {
       ),
     );
   }
+}
+
+
+/// Real ticking countdown for the 60-minute game-coupon window.
+class GameCountdown extends StatelessWidget {
+  const GameCountdown({super.key, required this.expiresAt, this.light = false});
+  final DateTime expiresAt;
+  final bool light;
+  @override
+  Widget build(BuildContext context) => StreamBuilder<int>(
+    stream: Stream.periodic(const Duration(seconds: 1), (i) => i),
+    builder: (_, _) {
+      final left = expiresAt.difference(DateTime.now());
+      if (left.isNegative) {
+        return TrText('انتهت الـ60 دقيقة وراح الخصم الإضافي، فرصتك التانية في المفاجأة الجاية',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: light ? Colors.white : terracotta, fontWeight: FontWeight.w800, height: 1.6));
+      }
+      final m = left.inMinutes.toString().padLeft(2, '0');
+      final sec = left.inSeconds.remainder(60).toString().padLeft(2, '0');
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        decoration: BoxDecoration(
+          color: const Color(0xFFB3261E),
+          borderRadius: BorderRadius.circular(99),
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          const Icon(Icons.timer_rounded, color: Colors.white, size: 19),
+          const SizedBox(width: 8),
+          TrText('اطلبي خلال $m:$sec عشان يفضل خصمك الإضافي',
+              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 15)),
+        ]),
+      );
+    },
+  );
+}
+
+/// اتعلمي قُمرية: professional ad-style tutorial video (real Gomriya
+/// screens, zooms, captions) — fetch, buy, track, coupons, membership.
+class LearnGomriyaPage extends StatefulWidget {
+  const LearnGomriyaPage({super.key});
+  @override
+  State<LearnGomriyaPage> createState() => _LearnGomriyaPageState();
+}
+
+class _LearnGomriyaPageState extends State<LearnGomriyaPage> {
+  late final VideoPlayerController _c;
+  bool ready = false;
+  @override
+  void initState() {
+    super.initState();
+    _c = VideoPlayerController.asset('assets/video/learn-gomriya.mp4')
+      ..setLooping(true)
+      ..initialize().then((_) {
+        if (!mounted) return;
+        setState(() => ready = true);
+        _c.play();
+      });
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: plum,
+    appBar: AppBar(
+      backgroundColor: plum,
+      foregroundColor: Colors.white,
+      title: TrText('اتعلمي قُمرية', style: head(23, Colors.white)),
+    ),
+    body: Column(
+      children: [
+        Expanded(
+          child: Center(
+            child: ready
+                ? GestureDetector(
+                    onTap: () => setState(
+                        () => _c.value.isPlaying ? _c.pause() : _c.play()),
+                    child: AspectRatio(
+                      aspectRatio: _c.value.aspectRatio,
+                      child: Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          VideoPlayer(_c),
+                          if (!_c.value.isPlaying)
+                            Container(
+                              padding: const EdgeInsets.all(18),
+                              decoration: const BoxDecoration(
+                                  color: Color(0x99000000), shape: BoxShape.circle),
+                              child: const Icon(Icons.play_arrow_rounded,
+                                  color: Colors.white, size: 44),
+                            ),
+                        ],
+                      ),
+                    ),
+                  )
+                : const CircularProgressIndicator(color: Color(0xFFFFE1BE)),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(22, 10, 22, 26),
+          child: Column(
+            children: [
+              if (ready)
+                VideoProgressIndicator(_c,
+                    allowScrubbing: true,
+                    colors: const VideoProgressColors(
+                        playedColor: Color(0xFFE3B86B),
+                        bufferedColor: Color(0x66FFFFFF),
+                        backgroundColor: Color(0x33FFFFFF))),
+              const SizedBox(height: 14),
+              const TrText(
+                'الصقي رابط قطعتك من شي إن، ادفعي ببنكك، وتابعي طلبك لحد بابك خلال 10 إلى 15 يوم',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Color(0xFFFFE9D6), height: 1.7),
+              ),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
 }

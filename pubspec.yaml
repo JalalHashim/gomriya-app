@@ -20,6 +20,7 @@ dependencies:
   geolocator: ^14.2.0
   flutter_map: ^8.4.0
   latlong2: ^0.10.1
+  video_player: ^2.9.2
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -29,6 +30,7 @@ flutter:
   assets:
     - assets/images/
     - assets/images/catalog/
+    - assets/video/
   fonts:
     - family: Cairo
       fonts:

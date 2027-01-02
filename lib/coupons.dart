@@ -26,6 +26,10 @@ class CouponRules {
           'REF10': 10,
           'REF20': 20,
           'REF25': 25,
+          'GAME5': 5,
+          'GAME10': 10,
+          'GAME15': 15,
+          'GAME20': 20,
         }[code] ??
         0;
   }
@@ -48,13 +52,17 @@ class CouponRules {
         'REF10',
         'REF20',
         'REF25',
+        'GAME5',
+        'GAME10',
+        'GAME15',
+        'GAME20',
       }.contains(code);
 
   static String categoryFor(String code, [String title = '']) {
     if (isBirthdayCode(code) || title.contains('ميلاد')) return 'عيد الميلاد';
     if (code.startsWith('TIER') || title.contains('عضوية')) return 'العضوية';
     if (code.startsWith('PTS') || title.contains('نقاط')) return 'النقاط';
-    if (code.startsWith('WHEEL') || title.contains('عجلة')) {
+    if (code.startsWith('GAME') || code.startsWith('WHEEL') || title.contains('عجلة') || title.contains('لعبة')) {
       return 'عجلة ومفاجآت';
     }
     if (code.startsWith('REF') || title.contains('دعوة')) return 'الدعوات';
@@ -152,7 +160,7 @@ class CouponRules {
       const codes = ['TIER5', 'TIER10', 'TIER15', 'TIER20'];
       return code == codes[tierIndex.clamp(0, 3)];
     }
-    if (code.startsWith('WHEEL')) return title.contains('فزتي');
+    if (code.startsWith('WHEEL') || code.startsWith('GAME')) return title.contains('فزتي');
     if (code == 'PTS10' || code == 'PTS5') return title.contains('نقاطك');
     if (code.startsWith('REF')) return title.contains('دعوة');
     return false;
@@ -215,6 +223,9 @@ class CouponRules {
     if (code == 'PTS10') return 'خصم 10% على قيمة القطع، بحد أقصى 50 ريالاً';
     if (code == 'PTS5') return 'خصم 5% على قيمة القطع، بحد أقصى 50 ريالاً';
     if (isBirthdayCode(code)) return 'خصم 20% على قيمة القطع في عيد ميلادك';
+    if (code.startsWith('GAME')) {
+      return 'خصم $percent% على قيمة القطع بحد أقصى ${SurpriseGame.capForPercent(percent)} ريالاً، لو طلبتي خلال 60 دقيقة';
+    }
     if (percent > 0) return 'خصم $percent% على قيمة القطع';
     return 'عرض خاص في حسابك';
   }
@@ -299,4 +310,57 @@ String couponCountdownLabel(Map<String, dynamic> row, {DateTime? now}) {
   final m = left.inMinutes.remainder(60).toString().padLeft(2, '0');
   final sec = left.inSeconds.remainder(60).toString().padLeft(2, '0');
   return 'ينتهي بعد $h:$m:$sec';
+}
+
+
+/// Temu-style logical win mechanic, repeatable and escalating:
+/// the dove perches on one of three branches, the branches shuffle,
+/// and choosing the branch she actually landed on earns the coupon.
+/// Each win raises the level (5% -> 10% -> 15% -> 20%), always capped
+/// in SAR so the margin is protected, and the coupon lives 60 minutes
+/// so ordering inside the hour keeps the extra discount. Admin odds
+/// (app_config.wheel weights) cap how high a level can pay out.
+class SurpriseGame {
+  static const percents = [5, 10, 15, 20];
+  static const capsSar = [20, 30, 40, 50];
+  static const orderWindowMinutes = 60;
+
+  static int percentForLevel(int level) =>
+      percents[level.clamp(0, percents.length - 1)];
+  static int capForLevel(int level) => capsSar[level.clamp(0, capsSar.length - 1)];
+  static int capForPercent(int percent) {
+    final i = percents.indexOf(percent);
+    return i < 0 ? 50 : capsSar[i];
+  }
+  static String codeForLevel(int level) => 'GAME${percentForLevel(level)}';
+
+  /// Admin odds roll -> highest percent allowed to pay this time.
+  /// NONE still allows the entry level so a correct choice always wins
+  /// something; rarer weights unlock the escalated levels.
+  static int adminCapPercent(Map<String, int> weights, int roll) {
+    final total = weights.values.fold(0, (a, b) => a + b);
+    if (total <= 0) return 5;
+    var r = roll.abs() % total;
+    for (final e in weights.entries) {
+      if (r < e.value) {
+        return switch (e.key) {
+          'WHEEL20' => 20,
+          'WHEEL15' => 15,
+          'WHEEL10' => 10,
+          _ => 5,
+        };
+      }
+      r -= e.value;
+    }
+    return 5;
+  }
+
+  /// Earned level percent, limited by the admin-odds cap.
+  static int earnedPercent(int level, Map<String, int> weights, int roll) {
+    final want = percentForLevel(level);
+    final cap = adminCapPercent(weights, roll);
+    return want < cap ? want : cap;
+  }
+
+  static String codeForPercent(int percent) => 'GAME$percent';
 }

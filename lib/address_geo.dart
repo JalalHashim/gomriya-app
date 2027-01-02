@@ -2,9 +2,9 @@ import 'dart:math' as math;
 
 /// Pure address helpers: reverse-geocode parsing + distance warning.
 class GeoAddress {
-  const GeoAddress({this.city = '', this.district = '', this.street = '', this.country = ''});
-  final String city, district, street, country;
-  bool get isEmpty => city.isEmpty && district.isEmpty && street.isEmpty;
+  const GeoAddress({this.city = '', this.district = '', this.street = '', this.country = '', this.landmark = ''});
+  final String city, district, street, country, landmark;
+  bool get isEmpty => city.isEmpty && district.isEmpty && street.isEmpty && landmark.isEmpty;
 }
 
 /// Parse a Nominatim reverse response (free, no key).
@@ -20,13 +20,19 @@ GeoAddress parseNominatim(Object? json) {
     return '';
   }
 
-  final road = g(['road', 'pedestrian', 'path']);
-  final house = g(['house_number']);
+  final road = g(['road', 'pedestrian', 'path', 'residential', 'living_street']);
+  final house = g(['house_number', 'house_name']);
+  // Nearest named place at the pin itself (shop, mosque, school, mall…)
+  var landmark = g(['amenity', 'shop', 'tourism', 'leisure', 'office',
+      'building', 'healthcare', 'place_of_worship', 'public_building']);
+  final name = '${json['name'] ?? ''}'.trim();
+  if (landmark.isEmpty && name.isNotEmpty && name != road) landmark = name;
   return GeoAddress(
     city: g(['city', 'town', 'village', 'municipality', 'county', 'state']),
     district: g(['suburb', 'neighbourhood', 'quarter', 'city_district', 'district']),
     street: [road, house].where((e) => e.isNotEmpty).join(' '),
     country: g(['country']),
+    landmark: landmark,
   );
 }
 
@@ -104,4 +110,44 @@ GeoAddress parseBigDataCloud(Object? json) {
     street: street,
     country: g('countryName'),
   );
+}
+
+
+/// Nearest named place / road from an Overpass response, by real distance
+/// to the pin. Used to fill street + nearest landmark precisely when the
+/// reverse geocoder only returns city/district.
+String nearestOverpassName(Object? json, double lat, double lng,
+    {required bool roads}) {
+  if (json is! Map) return '';
+  final elements = json['elements'];
+  if (elements is! List) return '';
+  var best = '';
+  var bestKm = 1e9;
+  for (final e in elements) {
+    if (e is! Map) continue;
+    final tags = e['tags'];
+    if (tags is! Map) continue;
+    final name = '${tags['name'] ?? tags['name:ar'] ?? ''}'.trim();
+    if (name.isEmpty) continue;
+    if (roads && tags['highway'] == null) continue;
+    if (!roads && tags['highway'] != null) continue;
+    double? la, ln;
+    if (e['lat'] is num && e['lon'] is num) {
+      la = (e['lat'] as num).toDouble();
+      ln = (e['lon'] as num).toDouble();
+    } else if (e['center'] is Map) {
+      final c = e['center'] as Map;
+      if (c['lat'] is num && c['lon'] is num) {
+        la = (c['lat'] as num).toDouble();
+        ln = (c['lon'] as num).toDouble();
+      }
+    }
+    if (la == null || ln == null) continue;
+    final km = distanceKm(lat, lng, la, ln);
+    if (km < bestKm) {
+      bestKm = km;
+      best = name;
+    }
+  }
+  return bestKm <= 0.6 ? best : '';
 }

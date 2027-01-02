@@ -44,6 +44,10 @@ class PointsRules {
     if (code == redeemCode && raw > redeemCapSar) return redeemCapSar;
     if (code == 'REF20' && raw > 60) return 60;
     if (code == 'REF25' && raw > 80) return 80;
+    // Surprise-game coupons: margin-safe SAR caps per level.
+    const gameCaps = {'GAME5': 20.0, 'GAME10': 30.0, 'GAME15': 40.0, 'GAME20': 50.0};
+    final gameCap = gameCaps[code];
+    if (gameCap != null && raw > gameCap) return gameCap;
     return raw;
   }
 
